@@ -11,12 +11,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USER_FACTORY: &CStr = c"SteamAPI_SteamUser_v023";
+const INIT_EXPORTS: &[&str] = &["SteamAPI_InitFlat", "SteamAPI_InitSafe", "SteamAPI_Init"];
+const USER_FACTORIES: &[&str] = &[
+    "SteamAPI_SteamUser_v023",
+    "SteamAPI_SteamUser_v022",
+    "SteamAPI_SteamUser_v021",
+    "SteamAPI_SteamUser_v020",
+    "SteamAPI_SteamUser_v019",
+    "SteamAPI_SteamUser_v018",
+    "SteamAPI_SteamUser_v017",
+    "SteamAPI_SteamUser_v016",
+];
 const REQUIRED_SYMBOLS: &[&str] = &[
-    "SteamAPI_InitFlat",
     "SteamAPI_Shutdown",
     "SteamAPI_RunCallbacks",
-    "SteamAPI_SteamUser_v023",
     "SteamAPI_ISteamUser_GetSteamID",
     "SteamAPI_ISteamUser_BLoggedOn",
 ];
@@ -135,6 +143,37 @@ fn parse(args: Vec<OsString>) -> Result<Options> {
     })
 }
 
+fn has_exported_symbol(symbols: &str, symbol: &str) -> bool {
+    let prefixed = format!("_{symbol}");
+    symbols
+        .lines()
+        .any(|line| line.split_whitespace().last() == Some(prefixed.as_str()))
+}
+
+fn validate_exported_symbols(symbols: &str, input_check: bool) -> Result<()> {
+    for symbol in REQUIRED_SYMBOLS
+        .iter()
+        .chain(input::REQUIRED_SYMBOLS.iter().filter(|_| input_check))
+    {
+        if !has_exported_symbol(symbols, symbol) {
+            return Err(format!("Required SDK export absent: {symbol}"));
+        }
+    }
+    if !INIT_EXPORTS
+        .iter()
+        .any(|symbol| has_exported_symbol(symbols, symbol))
+    {
+        return Err("Required SDK init export absent (SteamAPI_InitFlat / SteamAPI_InitSafe / SteamAPI_Init)".into());
+    }
+    if !USER_FACTORIES
+        .iter()
+        .any(|symbol| has_exported_symbol(symbols, symbol))
+    {
+        return Err("Required SDK SteamUser factory export absent".into());
+    }
+    Ok(())
+}
+
 fn inspect(options: &Options) -> Result<()> {
     let output = std::process::Command::new("/usr/bin/nm")
         .arg("-arch")
@@ -147,19 +186,7 @@ fn inspect(options: &Options) -> Result<()> {
         return Err("Cannot inspect SDK symbols for this architecture".into());
     }
     let symbols = String::from_utf8_lossy(&output.stdout);
-    for symbol in REQUIRED_SYMBOLS.iter().chain(
-        input::REQUIRED_SYMBOLS
-            .iter()
-            .filter(|_| options.input_check),
-    ) {
-        if !symbols
-            .lines()
-            .any(|line| line.split_whitespace().last() == Some(format!("_{symbol}").as_str()))
-        {
-            return Err(format!("Required SDK export absent: {symbol}"));
-        }
-    }
-    Ok(())
+    validate_exported_symbols(&symbols, options.input_check)
 }
 
 #[cfg(target_os = "macos")]
@@ -286,38 +313,76 @@ fn run(options: &Options) -> Result<Report> {
     let _client = unsafe { Library::open(&options.client_library) }?;
     let sdk = unsafe { Library::open(&options.library) }?;
     type InitFlat = unsafe extern "C" fn(*mut c_char) -> c_int;
+    type InitBool = unsafe extern "C" fn() -> bool;
     type NoArgs = unsafe extern "C" fn();
     type UserFactory = unsafe extern "C" fn() -> *mut c_void;
     type GetSteamId = unsafe extern "C" fn(*mut c_void) -> u64;
     type LoggedOn = unsafe extern "C" fn(*mut c_void) -> bool;
     // Signatures from Valve's steam_api.h/steam_api_flat.h, exports checked with nm.
-    let init: InitFlat = unsafe { std::mem::transmute(sdk.symbol(c"SteamAPI_InitFlat")?) };
+    let init_flat = unsafe { sdk.symbol(c"SteamAPI_InitFlat") }.ok();
+    let init_safe = unsafe { sdk.symbol(c"SteamAPI_InitSafe") }.ok();
+    let init_legacy = unsafe { sdk.symbol(c"SteamAPI_Init") }.ok();
+    if init_flat.is_none() && init_safe.is_none() && init_legacy.is_none() {
+        return Err(
+            "Missing SDK export SteamAPI_InitFlat / SteamAPI_InitSafe / SteamAPI_Init".into(),
+        );
+    }
     let shutdown: NoArgs = unsafe { std::mem::transmute(sdk.symbol(c"SteamAPI_Shutdown")?) };
     let callbacks: NoArgs = unsafe { std::mem::transmute(sdk.symbol(c"SteamAPI_RunCallbacks")?) };
-    let factory: UserFactory = unsafe { std::mem::transmute(sdk.symbol(USER_FACTORY)?) };
+    let mut factory_symbol = None;
+    for name in USER_FACTORIES {
+        if let Ok(c_name) = CString::new(*name)
+            && let Ok(ptr) = unsafe { sdk.symbol(&c_name) }
+        {
+            let factory: UserFactory = unsafe { std::mem::transmute(ptr) };
+            factory_symbol = Some((*name, factory));
+            break;
+        }
+    }
+    let (factory_name, factory) = factory_symbol.ok_or("Missing SDK SteamUser factory export")?;
     let get_id: GetSteamId =
         unsafe { std::mem::transmute(sdk.symbol(c"SteamAPI_ISteamUser_GetSteamID")?) };
     let logged_on: LoggedOn =
         unsafe { std::mem::transmute(sdk.symbol(c"SteamAPI_ISteamUser_BLoggedOn")?) };
     let mut report = Report::empty("sdk");
-    let mut error = [0 as c_char; 1024];
-    let result = unsafe { init(error.as_mut_ptr()) };
-    report.init_result = Some(result);
-    report.sdk_initialized = result == 0;
-    report.client_library_matches = client_images_match(&options.client_library);
-    if result != 0 {
-        let end = error.iter().position(|c| *c == 0).unwrap_or(error.len());
-        report.error = Some(
-            String::from_utf8_lossy(&error[..end].iter().map(|c| *c as u8).collect::<Vec<_>>())
-                .into_owned(),
-        );
-        return Ok(report);
+    if let Some(ptr) = init_flat {
+        let init: InitFlat = unsafe { std::mem::transmute(ptr) };
+        let mut error = [0 as c_char; 1024];
+        let result = unsafe { init(error.as_mut_ptr()) };
+        report.init_result = Some(result);
+        report.sdk_initialized = result == 0;
+        report.client_library_matches = client_images_match(&options.client_library);
+        if result != 0 {
+            let end = error.iter().position(|c| *c == 0).unwrap_or(error.len());
+            report.error = Some(
+                String::from_utf8_lossy(&error[..end].iter().map(|c| *c as u8).collect::<Vec<_>>())
+                    .into_owned(),
+            );
+            return Ok(report);
+        }
+    } else {
+        let (init_name, ptr) = if let Some(ptr) = init_safe {
+            ("SteamAPI_InitSafe", ptr)
+        } else {
+            ("SteamAPI_Init", init_legacy.expect("checked above"))
+        };
+        let init: InitBool = unsafe { std::mem::transmute(ptr) };
+        let ok = unsafe { init() };
+        report.init_result = Some(if ok { 0 } else { 1 });
+        report.sdk_initialized = ok;
+        report.client_library_matches = client_images_match(&options.client_library);
+        if !ok {
+            report.error = Some(format!("{init_name} failed"));
+            return Ok(report);
+        }
     }
     let sdk_shutdown = ScopeExit::new(|| unsafe { shutdown() });
     // An init success alone is insufficient: use the original versioned user factory.
     let user = unsafe { factory() };
     if user.is_null() {
-        report.error = Some("SteamAPI_InitFlat succeeded but SteamUser023 is unavailable".into());
+        report.error = Some(format!(
+            "SteamAPI initialization succeeded but {factory_name} returned null"
+        ));
     } else {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
@@ -462,5 +527,37 @@ mod tests {
     #[test]
     fn missing_parameters_do_not_run_a_library() {
         assert!(parse(vec![]).is_err());
+    }
+    #[test]
+    fn static_symbol_validation_accepts_modern_and_classic_sdk_exports() {
+        let classic = "\
+00004024 T _SteamAPI_Init
+00004364 T _SteamAPI_InitSafe
+00004bac T _SteamAPI_Shutdown
+00004e54 T _SteamAPI_RunCallbacks
+000061ec T _SteamAPI_SteamUser_v023
+00006224 T _SteamAPI_ISteamUser_GetSteamID
+00006218 T _SteamAPI_ISteamUser_BLoggedOn
+";
+        assert!(validate_exported_symbols(classic, false).is_ok());
+
+        let legacy_user = classic.replace("_SteamAPI_SteamUser_v023", "_SteamAPI_SteamUser_v021");
+        assert!(validate_exported_symbols(&legacy_user, false).is_ok());
+
+        let modern = "\
+00001000 T _SteamAPI_InitFlat
+00002000 T _SteamAPI_Shutdown
+00003000 T _SteamAPI_RunCallbacks
+00004000 T _SteamAPI_SteamUser_v023
+00005000 T _SteamAPI_ISteamUser_GetSteamID
+00006000 T _SteamAPI_ISteamUser_BLoggedOn
+";
+        assert!(validate_exported_symbols(modern, false).is_ok());
+
+        let missing_init = modern.replace("_SteamAPI_InitFlat", "_Unrelated");
+        assert!(validate_exported_symbols(&missing_init, false).is_err());
+
+        let missing_factory = modern.replace("_SteamAPI_SteamUser_v023", "_Unrelated");
+        assert!(validate_exported_symbols(&missing_factory, false).is_err());
     }
 }
