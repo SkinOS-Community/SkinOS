@@ -709,6 +709,7 @@ fn live_session(
                 None => {}
             }
         }
+        controls.stdin_closed.store(true, Ordering::SeqCst);
     });
     live_status(appid, "authenticating", None, None);
     unsafe {
@@ -727,6 +728,9 @@ fn live_session(
         }
         let deadline = Instant::now() + Duration::from_secs(45);
         while Instant::now() < deadline {
+            if runtime.controls.parent_closed() {
+                return Err("Parent control channel closed before authentication".into());
+            }
             let mut callback = Callback {
                 user: 0,
                 callback: 0,
@@ -802,6 +806,17 @@ fn live_session(
 struct RuntimeControls {
     stop: AtomicBool,
     persona: AtomicU32,
+    stdin_closed: AtomicBool,
+}
+
+impl RuntimeControls {
+    fn parent_closed(&self) -> bool {
+        self.stdin_closed.load(Ordering::SeqCst)
+    }
+
+    fn stop_or_parent_closed(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) || self.parent_closed()
+    }
 }
 
 struct LiveRuntime<'a> {
@@ -909,6 +924,9 @@ fn launch_game(
         let mut next_request = Instant::now() + Duration::from_secs(5);
         let mut rerequests = 0;
         let selected = loop {
+            if runtime.controls.parent_closed() {
+                return Err("Parent control channel closed before launch".into());
+            }
             run_frame(runtime.engine);
             runtime.check_input_output()?;
             let mut callback = Callback {
@@ -988,6 +1006,9 @@ fn launch_game(
         let gameid = u64::from(appid);
         let settle = Instant::now() + Duration::from_secs(10);
         while running(client_user, &gameid) {
+            if runtime.controls.parent_closed() {
+                return Err("Parent control channel closed before native launch".into());
+            }
             run_frame(runtime.engine);
             runtime.check_input_output()?;
             let mut callback = Callback {
@@ -1026,6 +1047,7 @@ fn launch_game(
         let mut tracked: Option<TrackedGameProcess> = None;
         let script = std::env::var("SKINOS_NATIVE_TARGET_KIND").as_deref() == Ok("script");
         let mut script_tracker: Option<native_process::ScriptTracker> = None;
+        let mut parent_disconnect_at: Option<Instant> = None;
         let mut persona = runtime.controls.persona.load(Ordering::SeqCst);
         apply_presence(runtime, persona, true)?;
         loop {
@@ -1047,12 +1069,40 @@ fn launch_game(
                     runtime.state,
                 )?);
             }
+            if runtime.controls.parent_closed() {
+                parent_disconnect_at.get_or_insert_with(Instant::now);
+                if !seen_running {
+                    if tracked.is_none() {
+                        tracked = if script {
+                            script_tracker
+                                .as_ref()
+                                .map(|tracker| tracker.find_game())
+                                .transpose()?
+                                .flatten()
+                        } else {
+                            verify_game_process().ok()
+                        };
+                    }
+                    if let Some(process) = tracked.as_ref()
+                        && process.is_current()
+                    {
+                        terminate_selected_game(appid, steamid, process.pid, &mut stop_attempt)?;
+                    } else {
+                        return Err("Parent control channel closed during native launch".into());
+                    }
+                }
+            }
             if seen_running
-                && runtime.controls.stop.load(Ordering::SeqCst)
+                && runtime.controls.stop_or_parent_closed()
                 && let Some(process) = tracked.as_ref()
                 && process.is_current()
             {
                 terminate_selected_game(appid, steamid, process.pid, &mut stop_attempt)?;
+            }
+            if parent_disconnect_at
+                .is_some_and(|disconnected| disconnected.elapsed() > Duration::from_secs(7))
+            {
+                return Err("Parent control channel closed; forced native session shutdown".into());
             }
             let mut callback = Callback {
                 user: 0,
@@ -1263,6 +1313,11 @@ fn launch_compatibility(
         .map_err(|e| format!("Could not start Windows SDK probe: {e}"))?;
     let deadline = Instant::now() + Duration::from_secs(90);
     let status = loop {
+        if runtime.controls.parent_closed() {
+            let _ = probe.kill();
+            let _ = probe.wait();
+            return Err("Parent control channel closed during Windows SDK check".into());
+        }
         pump();
         runtime.check_input_output_child(&mut probe)?;
         if let Some(status) = probe.try_wait().map_err(|e| e.to_string())? {
@@ -1918,6 +1973,7 @@ fn launch_compatibility(
     let mut game_termination_reported = false;
     let mut terminal_since = None;
     let mut input_degradation_reported = false;
+    let mut parent_disconnect_at: Option<Instant> = None;
     let mut persona = runtime.controls.persona.load(Ordering::SeqCst);
     apply_presence(runtime, persona, true)?;
     loop {
@@ -1972,11 +2028,45 @@ fn launch_compatibility(
                 };
             }
         }
+        if runtime.controls.parent_closed() {
+            parent_disconnect_at.get_or_insert_with(Instant::now);
+            if !seen {
+                if tracked.is_none() {
+                    tracked = find_compat_game(&plan, &expected, appid, launched_after)
+                        .ok()
+                        .flatten();
+                }
+                cleanup_failed_compatibility(
+                    appid,
+                    steamid,
+                    tracked.as_ref(),
+                    &plan,
+                    &mut child,
+                    &pump,
+                );
+                return Err("Parent control channel closed during compatibility launch".into());
+            }
+        }
         if seen
-            && runtime.controls.stop.load(Ordering::SeqCst)
+            && runtime.controls.stop_or_parent_closed()
             && let Some(process) = tracked.as_ref()
         {
             terminate_compat_game(appid, steamid, process, &plan, &mut stop_attempt)?;
+        }
+        if parent_disconnect_at
+            .is_some_and(|disconnected| disconnected.elapsed() > Duration::from_secs(7))
+        {
+            cleanup_failed_compatibility(
+                appid,
+                steamid,
+                tracked.as_ref(),
+                &plan,
+                &mut child,
+                &pump,
+            );
+            return Err(
+                "Parent control channel closed; forced compatibility session shutdown".into(),
+            );
         }
         if let Some(sequence) = &mut reconnect_test
             && reconnect_test_error.is_none()
@@ -3314,6 +3404,11 @@ fn verify_sdk(
         .map_err(|e| format!("Cannot start Steamworks SDK probe: {e}"))?;
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
+        if runtime.controls.parent_closed() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Parent control channel closed during Steamworks SDK check".into());
+        }
         if child.try_wait().map_err(|e| e.to_string())?.is_some() {
             break;
         }
@@ -4008,5 +4103,21 @@ mod compatibility_proof_tests {
         assert!(valid_compat_proof(&p, 42));
         p["logged_on"] = json!(false);
         assert!(!valid_compat_proof(&p, 42));
+    }
+
+    #[test]
+    fn runtime_controls_reacts_to_stop_and_stdin_close() {
+        let controls = RuntimeControls::default();
+        assert!(!controls.parent_closed());
+        assert!(!controls.stop_or_parent_closed());
+
+        controls.stop.store(true, Ordering::SeqCst);
+        assert!(!controls.parent_closed());
+        assert!(controls.stop_or_parent_closed());
+
+        controls.stop.store(false, Ordering::SeqCst);
+        controls.stdin_closed.store(true, Ordering::SeqCst);
+        assert!(controls.parent_closed());
+        assert!(controls.stop_or_parent_closed());
     }
 }
