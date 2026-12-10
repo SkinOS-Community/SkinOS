@@ -231,6 +231,13 @@ impl crate::download_queue::DownloadExecutor for MvpDownloader {
                     serde_json::to_value(progress).unwrap_or_default(),
                 ));
             });
+            let game_settings = settings::game(job.appid).unwrap_or_default();
+            let enabled_dlcs = game
+                .dlcs
+                .iter()
+                .filter(|dlc| !game_settings.disabled_dlcs.contains(&dlc.appid))
+                .map(|dlc| dlc.appid)
+                .collect();
             let record = skinos_downloader::install(
                 context.connection,
                 skinos_downloader::InstallRequest {
@@ -240,6 +247,7 @@ impl crate::download_queue::DownloadExecutor for MvpDownloader {
                     platform,
                     steamapps_dir: Some(config.steamapps_dir),
                     download_region_id: config.download_region_id,
+                    enabled_dlcs,
                 },
                 progress,
                 control,
@@ -516,6 +524,21 @@ pub fn annotate_installed(games: &mut [Game]) {
                     .is_some_and(|v| v.split(',').any(|os| os.trim() == "linux"))
             });
         let record = installed(game);
+        if !game.dlcs.is_empty() {
+            let disabled_dlcs = settings::game(game.appid)
+                .map(|s| s.disabled_dlcs)
+                .unwrap_or_default();
+            for dlc in &mut game.dlcs {
+                dlc.enabled = !disabled_dlcs.contains(&dlc.appid);
+                dlc.installed = record.as_ref().is_some_and(|installed| {
+                    dlc.depot_ids.is_empty()
+                        || dlc
+                            .depot_ids
+                            .iter()
+                            .any(|id| installed.depots.iter().any(|d| d.depot_id == *id))
+                });
+            }
+        }
         game.installed_dir = record
             .as_ref()
             .map(|r| r.install_dir.to_string_lossy().into_owned());
@@ -1165,6 +1188,7 @@ mod tests {
             appid: legacy.appid,
             name: "Fresh identity".into(),
             img_icon_url: None,
+            header_image: None,
             app_type: Some("game".into()),
             installdir: Some("Fresh folder".into()),
             launch: vec![steam_cm_protocol::LaunchEntry {
@@ -1174,6 +1198,7 @@ mod tests {
                 ..Default::default()
             }],
             cloud_config: None,
+            ..Default::default()
         };
         let refreshed = game_with_fresh_launch_metadata(&legacy, metadata()).unwrap();
         assert!(refreshed.launch_metadata_known);
@@ -1214,6 +1239,7 @@ mod tests {
                 appid: cached.appid,
                 name: cached.name.clone(),
                 img_icon_url: None,
+                header_image: None,
                 app_type: Some("game".into()),
                 installdir: cached.installdir.clone(),
                 launch: vec![steam_cm_protocol::LaunchEntry {
@@ -1223,6 +1249,7 @@ mod tests {
                     ..Default::default()
                 }],
                 cloud_config: Some(current_cloud.clone()),
+                ..Default::default()
             })
         })
         .await

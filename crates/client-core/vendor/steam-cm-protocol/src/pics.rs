@@ -7,7 +7,7 @@ use crate::{
     connection::{Connection, ConnectionState},
     emsg::EMsg,
     error::{Error, Result},
-    friends::LaunchEntry,
+    friends::{LaunchEntry, ProtocolDlc},
     kv::{self, KVValue},
     protobuf::{
         CMsgClientPicsAccessTokenRequest, CMsgClientPicsAccessTokenResponse,
@@ -20,11 +20,13 @@ const ACCESS_TOKEN_BATCH_SIZE: usize = 250;
 const PRODUCT_INFO_BATCH_SIZE: usize = 100;
 const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppCatalogInfo {
     pub appid: u32,
     pub name: String,
     pub img_icon_url: Option<String>,
+    /// Appinfo `common.header_image` path (for example `<sha1>/header.jpg` or `header.jpg`).
+    pub header_image: Option<String>,
     /// Steam appinfo `common.type`, lowercased ("game", "application", "tool", "dlc", …).
     /// `None` when the app's product info was never resolved or carried no type.
     pub app_type: Option<String>,
@@ -34,6 +36,14 @@ pub struct AppCatalogInfo {
     pub launch: Vec<LaunchEntry>,
     /// Raw appinfo `ufs` object, retaining numbered savefiles and root overrides.
     pub cloud_config: Option<serde_json::Value>,
+    /// Parent AppID when this app is a DLC (`common.parent` / `extended.dlcforappid`).
+    pub parent_appid: Option<u32>,
+    /// DLC AppIDs declared on a parent app (`extended.listofdlc` / `depots.*.dlcappid`).
+    pub dlc_appids: Vec<u32>,
+    /// Parent depots tagged with `dlcappid`: `(depot_id, dlc_appid)`.
+    pub dlc_depots: Vec<(u32, u32)>,
+    /// Owned DLCs resolved and attached to this app.
+    pub dlcs: Vec<ProtocolDlc>,
 }
 
 /// Library entries we surface: real games plus owned software/tools. DLC, soundtracks (music),
@@ -247,12 +257,7 @@ async fn resolve_app_infos(
                 *appid,
                 AppCatalogInfo {
                     appid: *appid,
-                    name: String::new(),
-                    img_icon_url: None,
-                    app_type: None,
-                    installdir: None,
-                    launch: Vec::new(),
-                    cloud_config: None,
+                    ..Default::default()
                 },
             )
         })
@@ -321,6 +326,7 @@ async fn resolve_app_infos(
     }
 
     let mut apps: Vec<AppCatalogInfo> = apps_by_id.into_values().collect();
+    attach_owned_dlcs(&mut apps);
     let before_filter = apps.len();
     apps.retain(is_library_entry);
     let dropped = before_filter - apps.len();
@@ -456,6 +462,38 @@ fn hex_prefix(buffer: &[u8], limit: usize) -> String {
     out
 }
 
+fn kv_header_image(common: &KVValue) -> Option<String> {
+    let node = common.get("header_image")?;
+    if let Some(path) = node.as_str().filter(|p| !p.is_empty()) {
+        return Some(path.to_owned());
+    }
+    if let Some(path) = node
+        .get("english")
+        .and_then(|v| v.as_str())
+        .filter(|p| !p.is_empty())
+    {
+        return Some(path.to_owned());
+    }
+    node.as_nested()?
+        .iter()
+        .find_map(|(_, child)| child.as_str().filter(|p| !p.is_empty()))
+        .map(str::to_owned)
+}
+
+fn vdf_header_image(common: &VdfNode) -> Option<String> {
+    if let Some(path) = common.get_str("header_image").filter(|p| !p.is_empty()) {
+        return Some(path.to_owned());
+    }
+    let node = common.get_node("header_image")?;
+    if let Some(path) = node.get_str("english").filter(|p| !p.is_empty()) {
+        return Some(path.to_owned());
+    }
+    node.values.iter().find_map(|(_, value)| match value {
+        VdfValue::Str(path) if !path.is_empty() => Some(path.clone()),
+        _ => None,
+    })
+}
+
 fn parse_binary_app_info(appid: u32, buffer: &[u8]) -> Option<AppCatalogInfo> {
     let root = kv::parse_binary_kv(buffer)?;
     parse_app_info_kv(appid, &root)
@@ -478,6 +516,7 @@ pub fn parse_app_info_kv(appid: u32, root: &KVValue) -> Option<AppCatalogInfo> {
         .and_then(|value| value.as_str())
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    let header_image = kv_header_image(common);
     let app_type = common
         .get("type")
         .and_then(|value| value.as_str())
@@ -503,15 +542,38 @@ pub fn parse_app_info_kv(appid: u32, root: &KVValue) -> Option<AppCatalogInfo> {
         .or_else(|| root.get("ufs"))
         .filter(|ufs| ufs.as_nested().is_some())
         .map(kv_json);
+    let extended = root
+        .get("appinfo")
+        .and_then(|appinfo| appinfo.get("extended"))
+        .or_else(|| root.get("extended"));
+    let depots = root
+        .get("appinfo")
+        .and_then(|appinfo| appinfo.get("depots"))
+        .or_else(|| root.get("depots"));
+    let parent_appid = common
+        .get("parent")
+        .and_then(KVValue::as_u32)
+        .or_else(|| {
+            extended
+                .and_then(|e| e.get("dlcforappid"))
+                .and_then(KVValue::as_u32)
+        })
+        .filter(|id| *id != 0 && *id != appid);
+    let (dlc_appids, dlc_depots) = dlc_links_from_kv(appid, extended, depots);
 
     Some(AppCatalogInfo {
         appid,
         name: name.to_owned(),
         img_icon_url: icon,
+        header_image,
         app_type,
         installdir,
         launch,
         cloud_config,
+        parent_appid,
+        dlc_appids,
+        dlc_depots,
+        dlcs: Vec::new(),
     })
 }
 
@@ -595,6 +657,7 @@ fn parse_text_app_info(appid: u32, buffer: &[u8]) -> Option<AppCatalogInfo> {
         .or_else(|| common.get_str("icon"))
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    let header_image = vdf_header_image(common);
     let app_type = common
         .get_str("type")
         .filter(|value| !value.is_empty())
@@ -617,15 +680,38 @@ fn parse_text_app_info(appid: u32, buffer: &[u8]) -> Option<AppCatalogInfo> {
         .and_then(|appinfo| appinfo.get_node("ufs"))
         .or_else(|| root.get_node("ufs"))
         .map(vdf_json);
+    let extended = root
+        .get_node("appinfo")
+        .and_then(|appinfo| appinfo.get_node("extended"))
+        .or_else(|| root.get_node("extended"));
+    let depots = root
+        .get_node("appinfo")
+        .and_then(|appinfo| appinfo.get_node("depots"))
+        .or_else(|| root.get_node("depots"));
+    let parent_appid = common
+        .get_str("parent")
+        .and_then(|s| s.parse::<u32>().ok())
+        .or_else(|| {
+            extended
+                .and_then(|e| e.get_str("dlcforappid"))
+                .and_then(|s| s.parse::<u32>().ok())
+        })
+        .filter(|id| *id != 0 && *id != appid);
+    let (dlc_appids, dlc_depots) = dlc_links_from_vdf(appid, extended, depots);
 
     Some(AppCatalogInfo {
         appid,
         name: name.to_owned(),
         img_icon_url: icon,
+        header_image,
         app_type,
         installdir,
         launch,
         cloud_config,
+        parent_appid,
+        dlc_appids,
+        dlc_depots,
+        dlcs: Vec::new(),
     })
 }
 
@@ -663,6 +749,151 @@ fn launch_entries_from_vdf(launch: &VdfNode) -> Vec<LaunchEntry> {
         .collect();
     entries.sort_by_key(|entry| entry.id);
     entries
+}
+
+fn parse_dlc_list(raw: Option<&str>, parent_appid: u32, out: &mut Vec<u32>) {
+    let Some(raw) = raw else { return };
+    for part in raw.split(',') {
+        if let Ok(id) = part.trim().parse::<u32>()
+            && id != 0
+            && id != parent_appid
+        {
+            out.push(id);
+        }
+    }
+}
+
+fn finalize_dlc_links(
+    mut dlc_appids: Vec<u32>,
+    mut dlc_depots: Vec<(u32, u32)>,
+) -> (Vec<u32>, Vec<(u32, u32)>) {
+    dlc_appids.sort_unstable();
+    dlc_appids.dedup();
+    dlc_depots.sort_unstable();
+    dlc_depots.dedup();
+    (dlc_appids, dlc_depots)
+}
+
+fn dlc_links_from_kv(
+    appid: u32,
+    extended: Option<&KVValue>,
+    depots: Option<&KVValue>,
+) -> (Vec<u32>, Vec<(u32, u32)>) {
+    let mut dlc_appids = Vec::new();
+    let mut dlc_depots = Vec::new();
+    parse_dlc_list(
+        extended
+            .and_then(|e| e.get("listofdlc"))
+            .and_then(KVValue::as_str),
+        appid,
+        &mut dlc_appids,
+    );
+    if let Some(children) = depots.and_then(KVValue::as_nested) {
+        for (key, depot) in children {
+            let Ok(depot_id) = key.parse::<u32>() else {
+                continue;
+            };
+            if let Some(dlc_appid) = depot.get("dlcappid").and_then(KVValue::as_u32)
+                && dlc_appid != 0
+                && dlc_appid != appid
+            {
+                dlc_appids.push(dlc_appid);
+                dlc_depots.push((depot_id, dlc_appid));
+            }
+        }
+    }
+    finalize_dlc_links(dlc_appids, dlc_depots)
+}
+
+fn dlc_links_from_vdf(
+    appid: u32,
+    extended: Option<&VdfNode>,
+    depots: Option<&VdfNode>,
+) -> (Vec<u32>, Vec<(u32, u32)>) {
+    let mut dlc_appids = Vec::new();
+    let mut dlc_depots = Vec::new();
+    parse_dlc_list(
+        extended.and_then(|e| e.get_str("listofdlc")),
+        appid,
+        &mut dlc_appids,
+    );
+    if let Some(depots) = depots {
+        for (key, value) in &depots.values {
+            let Ok(depot_id) = key.parse::<u32>() else {
+                continue;
+            };
+            let VdfValue::Node(depot) = value else {
+                continue;
+            };
+            if let Some(dlc_appid) = depot
+                .get_str("dlcappid")
+                .and_then(|s| s.parse::<u32>().ok())
+                && dlc_appid != 0
+                && dlc_appid != appid
+            {
+                dlc_appids.push(dlc_appid);
+                dlc_depots.push((depot_id, dlc_appid));
+            }
+        }
+    }
+    finalize_dlc_links(dlc_appids, dlc_depots)
+}
+
+fn attach_owned_dlcs(apps: &mut [AppCatalogInfo]) {
+    let dlcs: HashMap<u32, (String, Option<String>, Option<u32>)> = apps
+        .iter()
+        .filter(|app| app.app_type.as_deref() == Some("dlc"))
+        .map(|app| {
+            (
+                app.appid,
+                (app.name.clone(), app.header_image.clone(), app.parent_appid),
+            )
+        })
+        .collect();
+    if dlcs.is_empty() {
+        return;
+    }
+    for app in apps.iter_mut() {
+        if !is_library_entry(app) {
+            continue;
+        }
+        let mut owned_ids: Vec<u32> = app
+            .dlc_appids
+            .iter()
+            .copied()
+            .filter(|id| dlcs.contains_key(id))
+            .collect();
+        for (&dlc_id, (_, _, parent)) in &dlcs {
+            if *parent == Some(app.appid) {
+                owned_ids.push(dlc_id);
+            }
+        }
+        owned_ids.sort_unstable();
+        owned_ids.dedup();
+        app.dlcs = owned_ids
+            .into_iter()
+            .filter_map(|dlc_id| {
+                let (name, header_image, _) = dlcs.get(&dlc_id)?;
+                if name.is_empty() {
+                    return None;
+                }
+                let mut depot_ids: Vec<u32> = app
+                    .dlc_depots
+                    .iter()
+                    .filter(|(_, owner)| *owner == dlc_id)
+                    .map(|(depot_id, _)| *depot_id)
+                    .collect();
+                depot_ids.sort_unstable();
+                depot_ids.dedup();
+                Some(ProtocolDlc {
+                    appid: dlc_id,
+                    name: name.clone(),
+                    header_image: header_image.clone(),
+                    depot_ids,
+                })
+            })
+            .collect();
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -962,11 +1193,8 @@ mod tests {
         AppCatalogInfo {
             appid,
             name: name.to_owned(),
-            img_icon_url: None,
             app_type: app_type.map(str::to_owned),
-            installdir: None,
-            launch: Vec::new(),
-            cloud_config: None,
+            ..Default::default()
         }
     }
 

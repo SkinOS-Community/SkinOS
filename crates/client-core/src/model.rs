@@ -34,6 +34,23 @@ impl Event {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DlcItem {
+    pub appid: u32,
+    pub name: String,
+    pub header_url: String,
+    #[serde(default)]
+    pub depot_ids: Vec<u32>,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Game {
     pub appid: u32,
@@ -63,6 +80,8 @@ pub struct Game {
     /// False for pre-UFS caches, where None does not mean verified absence.
     #[serde(default)]
     pub launch_metadata_known: bool,
+    #[serde(default)]
+    pub dlcs: Vec<DlcItem>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -90,6 +109,39 @@ impl From<steam_cm_protocol::LaunchEntry> for LaunchEntry {
             osarch: entry.osarch,
             betakey: entry.betakey,
         }
+    }
+}
+
+fn is_safe_asset_path(path: &str) -> bool {
+    if path.is_empty() || path.len() > 256 {
+        return false;
+    }
+    let valid_segments = path.split('/').all(|segment| {
+        !segment.is_empty()
+            && !matches!(segment, "." | "..")
+            && segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    });
+    let valid_ext = path.rsplit('/').next().is_some_and(|file| {
+        file.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty()
+                && matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "jpg" | "jpeg" | "png" | "webp"
+                )
+        })
+    });
+    valid_segments && valid_ext
+}
+
+pub(crate) fn header_url_for(appid: u32, header_image: Option<&str>) -> String {
+    if let Some(asset) = header_image.filter(|path| is_safe_asset_path(path)) {
+        format!(
+            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/{asset}"
+        )
+    } else {
+        format!("https://cdn.akamai.steamstatic.com/steam/apps/{appid}/header.jpg")
     }
 }
 
@@ -133,13 +185,22 @@ impl From<steam_cm_protocol::ProtocolGame> for Game {
             installdir: game.installdir,
             installed_dir: None,
             macos_supported,
-            header_url: format!(
-                "https://cdn.akamai.steamstatic.com/steam/apps/{}/header.jpg",
-                game.appid
-            ),
+            header_url: header_url_for(game.appid, game.header_image.as_deref()),
             launch: game.launch.into_iter().map(LaunchEntry::from).collect(),
             cloud_config: game.cloud_config,
             launch_metadata_known: true,
+            dlcs: game
+                .dlcs
+                .into_iter()
+                .map(|dlc| DlcItem {
+                    header_url: header_url_for(dlc.appid, dlc.header_image.as_deref()),
+                    appid: dlc.appid,
+                    name: dlc.name,
+                    depot_ids: dlc.depot_ids,
+                    installed: false,
+                    enabled: true,
+                })
+                .collect(),
         }
     }
 }
@@ -173,9 +234,11 @@ mod tests {
             playtime_forever: 0,
             rtime_last_played: 0,
             img_icon_url: None,
+            header_image: None,
             app_type: None,
             installdir: None,
             cloud_config: Some(ufs.clone()),
+            dlcs: vec![],
             launch: vec![steam_cm_protocol::LaunchEntry {
                 id: Some(19),
                 executable: "Game.app".into(),
@@ -206,9 +269,11 @@ mod tests {
             playtime_forever: 0,
             rtime_last_played: 0,
             img_icon_url: None,
+            header_image: None,
             app_type: None,
             installdir: None,
             cloud_config: None,
+            dlcs: vec![],
             launch: vec![steam_cm_protocol::LaunchEntry {
                 oslist: Some("windows, macos".into()),
                 ..Default::default()

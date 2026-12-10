@@ -45,6 +45,8 @@ pub struct InstallRequest {
     pub steamapps_dir: Option<PathBuf>,
     /// Steam download cell, or automatic selection when absent.
     pub download_region_id: Option<u32>,
+    /// Owned DLC AppIDs whose depots should be installed with this game.
+    pub enabled_dlcs: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -119,7 +121,12 @@ fn string<'a>(node: &'a KVValue, keys: &[&str]) -> Option<&'a str> {
 /// not part of a default base-game install.
 type DepotPlan = (Vec<DepotSelection>, Vec<(u32, u32)>);
 
-fn select_depots(appid: u32, root: &KVValue, platform: InstallPlatform) -> Result<DepotPlan> {
+fn select_depots(
+    appid: u32,
+    root: &KVValue,
+    platform: InstallPlatform,
+    enabled_dlcs: &[u32],
+) -> Result<DepotPlan> {
     let depots = root
         .get("depots")
         .and_then(KVValue::as_nested)
@@ -155,7 +162,7 @@ fn select_depots(appid: u32, root: &KVValue, platform: InstallPlatform) -> Resul
         if value
             .get("dlcappid")
             .and_then(KVValue::as_u32)
-            .is_some_and(|id| id != appid && id != 0)
+            .is_some_and(|id| id != appid && id != 0 && !enabled_dlcs.contains(&id))
         {
             continue;
         }
@@ -192,7 +199,7 @@ pub async fn latest_build(
     platform: InstallPlatform,
 ) -> Result<String> {
     let metadata = network::app_info(connection, appid).await?;
-    let (selected, shared) = select_depots(appid, &metadata, platform)?;
+    let (selected, shared) = select_depots(appid, &metadata, platform, &[])?;
     ensure!(
         !selected.is_empty() || !shared.is_empty(),
         "No depots for selected platform"
@@ -249,7 +256,12 @@ pub async fn install(
         .and_then(KVValue::as_u32)
         .unwrap_or(0)
         .to_string();
-    let (mut selections, shared) = select_depots(request.appid, &metadata, request.platform)?;
+    let (mut selections, shared) = select_depots(
+        request.appid,
+        &metadata,
+        request.platform,
+        &request.enabled_dlcs,
+    )?;
     for (depot_id, source_appid) in shared {
         let source = control
             .run(network::app_info(&connection, source_appid))
@@ -657,6 +669,46 @@ mod tests {
         }
     }
     #[test]
+    fn enabled_dlc_depots_are_selected_while_disabled_dlcs_remain_excluded() {
+        let root = obj(vec![(
+            "depots",
+            obj(vec![
+                (
+                    "1",
+                    obj(vec![("manifests", obj(vec![("public", s("10"))]))]),
+                ),
+                (
+                    "100",
+                    obj(vec![
+                        ("dlcappid", KVValue::Int(500)),
+                        ("manifests", obj(vec![("public", s("11"))])),
+                    ]),
+                ),
+                (
+                    "101",
+                    obj(vec![
+                        ("dlcappid", KVValue::Int(500)),
+                        ("config", obj(vec![("language", s("french"))])),
+                        ("manifests", obj(vec![("public", s("12"))])),
+                    ]),
+                ),
+                (
+                    "102",
+                    obj(vec![
+                        ("dlcappid", KVValue::Int(501)),
+                        ("manifests", obj(vec![("public", s("13"))])),
+                    ]),
+                ),
+            ]),
+        )]);
+        let (selected, _) = select_depots(42, &root, InstallPlatform::Windows, &[500]).unwrap();
+        assert_eq!(
+            selected.iter().map(|d| d.depot_id).collect::<Vec<_>>(),
+            vec![1, 100]
+        );
+    }
+
+    #[test]
     fn mac_selection_retains_shared_content_and_excludes_other_os_and_dlc() {
         let depot = |os: &str| {
             obj(vec![
@@ -676,7 +728,7 @@ mod tests {
                 ("3", neutral),
             ]),
         )]);
-        let (selected, _) = select_depots(42, &root, InstallPlatform::Macos).unwrap();
+        let (selected, _) = select_depots(42, &root, InstallPlatform::Macos, &[]).unwrap();
         assert_eq!(
             selected.iter().map(|s| s.depot_id).collect::<Vec<_>>(),
             vec![1, 3]
@@ -718,7 +770,7 @@ mod tests {
                 ),
             ]),
         )]);
-        let (selected, shared) = select_depots(570, &root, InstallPlatform::Macos).unwrap();
+        let (selected, shared) = select_depots(570, &root, InstallPlatform::Macos, &[]).unwrap();
         let selected = selected.iter().map(|s| s.depot_id).collect::<Vec<_>>();
         assert_eq!(
             selected,
@@ -749,7 +801,7 @@ mod tests {
                 vec![(228983, 228980), (228989, 228980), (228990, 228980)],
             ),
         ] {
-            let (selected, shared) = select_depots(570, &root, platform).unwrap();
+            let (selected, shared) = select_depots(570, &root, platform, &[]).unwrap();
             let selected = selected.iter().map(|s| s.depot_id).collect::<Vec<_>>();
             assert_eq!(
                 selected, expected,
@@ -796,7 +848,7 @@ mod tests {
                 ]),
             )]);
             for platform in [InstallPlatform::Macos, InstallPlatform::Windows] {
-                let (selected, shared) = select_depots(42, &root, platform).unwrap();
+                let (selected, shared) = select_depots(42, &root, platform, &[]).unwrap();
                 let selected = selected.iter().map(|s| s.depot_id).collect::<Vec<_>>();
                 assert_eq!(
                     selected,
