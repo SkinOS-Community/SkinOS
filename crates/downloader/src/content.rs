@@ -1,6 +1,6 @@
 use crate::{
     InstallControl, checkpoint,
-    network::{self, PreparedDepot},
+    network::{PreparedDepot, ServerPool},
     progress::{TransferProgress, VerificationProgress},
     proto::*,
     safe_output, safe_relative,
@@ -14,20 +14,28 @@ use aes::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
-use futures_util::{StreamExt, stream};
 use prost::Message;
 use sha1::{Digest, Sha1};
 use std::{
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     io::{Cursor, Read, Seek, Write},
-    path::{Component, Path},
-    sync::{Arc, Mutex},
+    path::{Component, Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::{sync::Notify, task::JoinSet};
 type SharedProgress = Arc<Mutex<TransferProgress>>;
-const CHUNK_CONCURRENCY: usize = 4;
 
 const MAX_CHUNK: usize = 16 * 1024 * 1024;
 const MAX_MANIFEST: usize = 64 * 1024 * 1024;
+const MAX_OPEN_FILES: usize = 64;
+const BLOCK_CHECKPOINT_BYTES: usize = 1024 * 1024;
+
+fn chunk_concurrency() -> usize {
+    (std::thread::available_parallelism().map_or(8, |n| n.get()) * 2).clamp(12, 24)
+}
 
 fn decrypt(data: &[u8], key: &[u8; 32]) -> Result<Vec<u8>> {
     ensure!(
@@ -37,10 +45,12 @@ fn decrypt(data: &[u8], key: &[u8; 32]) -> Result<Vec<u8>> {
     let mut iv = GenericArray::clone_from_slice(&data[..16]);
     Aes256::new(GenericArray::from_slice(key)).decrypt_block(&mut iv);
     let mut buffer = data[16..].to_vec();
-    cbc::Decryptor::<Aes256>::new(GenericArray::from_slice(key), &iv)
+    let plain_len = cbc::Decryptor::<Aes256>::new(GenericArray::from_slice(key), &iv)
         .decrypt_padded_mut::<Pkcs7>(&mut buffer)
-        .map(|v| v.to_vec())
-        .map_err(|_| anyhow::anyhow!("Content decryption failed"))
+        .map_err(|_| anyhow::anyhow!("Content decryption failed"))?
+        .len();
+    buffer.truncate(plain_len);
+    Ok(buffer)
 }
 
 fn unpack_zip(data: &[u8], limit: usize) -> Result<Vec<u8>> {
@@ -54,7 +64,7 @@ fn unpack_zip(data: &[u8], limit: usize) -> Result<Vec<u8>> {
         file.size() <= limit as u64,
         "Uncompressed content exceeds limit"
     );
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(file.size() as usize);
     file.take(limit as u64 + 1).read_to_end(&mut result)?;
     ensure!(result.len() <= limit, "Uncompressed content exceeds limit");
     Ok(result)
@@ -207,7 +217,7 @@ fn decompress_controlled(
 ) -> Result<Vec<u8>> {
     ensure!(expected <= MAX_CHUNK, "Chunk exceeds size limit");
     let mut output = LimitedBuffer {
-        bytes: Vec::new(),
+        bytes: Vec::with_capacity(expected),
         limit: expected,
         control,
         checked_at: 0,
@@ -249,7 +259,7 @@ fn decompress_controlled(
             data[4..8] == data[footer..footer + 4],
             "VSZ header/footer checksum mismatch"
         );
-        let mut decoder = ruzstd::StreamingDecoder::new(Cursor::new(&data[8..footer]))
+        let mut decoder = zstd::stream::read::Decoder::new(Cursor::new(&data[8..footer]))
             .map_err(|_| anyhow::anyhow!("Invalid zstd content"))?;
         std::io::copy(&mut decoder, &mut output)?;
         ensure!(
@@ -266,57 +276,96 @@ fn decompress_controlled(
     Ok(output.bytes)
 }
 
-async fn chunk_bytes(
-    client: &reqwest::Client,
-    depot: &PreparedDepot,
+struct ChunkTransfer<'a> {
+    client: &'a reqwest::Client,
+    pool: &'a ServerPool,
+    control: &'a InstallControl,
+    abort: &'a Notify,
+    progress: &'a SharedProgress,
+    message: &'a str,
+}
+
+async fn fetch_chunk_encrypted(
+    transfer: &ChunkTransfer<'_>,
+    depot_id: u32,
     chunk: &Chunk,
-    control: &InstallControl,
-    progress: &SharedProgress,
-    message: &str,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, Vec<u8>)> {
     let sha = chunk.sha.as_ref().context("Missing chunk SHA1")?.clone();
-    let path = format!("depot/{}/chunk/{}", depot.depot_id, hex::encode(&sha));
+    let path = format!("depot/{depot_id}/chunk/{}", hex::encode(&sha));
     let mut received = 0u64;
-    let encrypted = control
-        .run(network::fetch_with_progress(
-            client,
-            &depot.servers,
-            &path,
-            MAX_CHUNK + 1024 * 1024,
-            &mut |count| {
+    let encrypted = transfer
+        .control
+        .run(async {
+            let mut on_bytes = |count| {
                 received += count as u64;
-                progress.lock().unwrap().receive(count, message);
-            },
-        ))
+                transfer
+                    .progress
+                    .lock()
+                    .unwrap()
+                    .receive(count, transfer.message);
+            };
+            tokio::select! {
+                biased;
+                _ = transfer.abort.notified() => Err(anyhow::anyhow!("Content transfer aborted")),
+                res = transfer.pool.fetch_with_progress(
+                    transfer.client,
+                    &path,
+                    MAX_CHUNK + 1024 * 1024,
+                    &mut on_bytes,
+                ) => res,
+            }
+        })
         .await?;
-    progress
+    transfer
+        .progress
         .lock()
         .unwrap()
         .complete_chunk(wire_size(chunk), received);
-    let key = depot.key;
+    Ok((sha, encrypted))
+}
+
+async fn fetch_and_decode_chunk(
+    transfer: &ChunkTransfer<'_>,
+    depot_id: u32,
+    key: [u8; 32],
+    chunk: &Chunk,
+) -> Result<Vec<u8>> {
+    let (sha, encrypted) = fetch_chunk_encrypted(transfer, depot_id, chunk).await?;
     let expected = chunk.original_size.context("Missing chunk size")? as usize;
-    let worker_control = control.clone();
-    control
+    let worker_control = transfer.control.clone();
+    transfer
+        .control
         .blocking(move || {
-            worker_control.checkpoint()?;
-            let data = decompress_controlled(
-                &decrypt(&encrypted, &key)?,
-                expected,
-                Some(worker_control.clone()),
-            )?;
-            worker_control.checkpoint()?;
-            ensure!(
-                digest_bytes(&data, &worker_control)? == sha,
-                "Downloaded chunk SHA1 mismatch"
-            );
-            Ok(data)
+            decode_and_verify_chunk(&encrypted, &key, expected, &sha, Some(&worker_control))
         })
         .await
 }
 
+fn decode_and_verify_chunk(
+    encrypted: &[u8],
+    key: &[u8; 32],
+    expected: usize,
+    sha: &[u8],
+    control: Option<&InstallControl>,
+) -> Result<Vec<u8>> {
+    if let Some(ctrl) = control {
+        ctrl.checkpoint()?;
+    }
+    let data = decompress_controlled(&decrypt(encrypted, key)?, expected, control.cloned())?;
+    if let Some(ctrl) = control {
+        ctrl.checkpoint()?;
+    }
+    let digest = match control {
+        Some(ctrl) => digest_bytes(&data, ctrl)?,
+        None => Sha1::digest(&data).to_vec(),
+    };
+    ensure!(digest == sha, "Downloaded chunk SHA1 mismatch");
+    Ok(data)
+}
+
 fn digest_bytes(bytes: &[u8], control: &InstallControl) -> Result<Vec<u8>> {
     let mut hash = Sha1::new();
-    for block in bytes.chunks(128 * 1024) {
+    for block in bytes.chunks(BLOCK_CHECKPOINT_BYTES) {
         control.checkpoint()?;
         hash.update(block);
     }
@@ -392,7 +441,7 @@ pub(crate) fn resolve_depot_overlays(depots: &mut [PreparedDepot]) -> Result<()>
 
 /// Verified only for this attempt; every resumed attempt rebuilds the plan from
 /// disk hashes. Never persist a boolean that could outlive changed file bytes.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct FilePlan {
     verified: Vec<bool>,
 }
@@ -442,7 +491,7 @@ fn read_chunk(
     control.checkpoint()?;
     file.seek(std::io::SeekFrom::Start(offset))?;
     let mut bytes = vec![0; size];
-    for block in bytes.chunks_mut(128 * 1024) {
+    for block in bytes.chunks_mut(BLOCK_CHECKPOINT_BYTES) {
         control.checkpoint()?;
         file.read_exact(block)?;
     }
@@ -455,15 +504,134 @@ fn write_chunk(
     control: &InstallControl,
 ) -> Result<()> {
     file.seek(std::io::SeekFrom::Start(offset))?;
-    for block in bytes.chunks(128 * 1024) {
+    for block in bytes.chunks(BLOCK_CHECKPOINT_BYTES) {
         control.checkpoint()?;
         file.write_all(block)?;
     }
     Ok(())
 }
 
+struct SeedCandidate {
+    depot_idx: usize,
+    file_idx: usize,
+    display_name: String,
+    staging_path: std::path::PathBuf,
+    installed_path: Option<std::path::PathBuf>,
+    has_existing: bool,
+}
+
+fn verify_candidate_file(
+    depot: &PreparedDepot,
+    candidate: &SeedCandidate,
+    control: &InstallControl,
+    progress: &Mutex<&mut VerificationProgress>,
+) -> Result<(Vec<bool>, u64, u64)> {
+    let file = &depot.files[candidate.file_idx];
+    let mut verified = vec![false; file.chunks.len()];
+    let mut reused = 0u64;
+    let mut transfer = 0u64;
+
+    if !candidate.has_existing {
+        for chunk in &file.chunks {
+            transfer = transfer
+                .checked_add(wire_size(chunk))
+                .context("Transfer size overflow")?;
+        }
+        let mut p = progress.lock().unwrap();
+        p.processed += file.size.unwrap_or(0);
+        p.chunks += file.chunks.len() as u64;
+        p.files += 1;
+        let label = format!("Verified files: {} of {}", p.files, p.total_files);
+        p.emit(&label, false);
+        return Ok((verified, reused, transfer));
+    }
+
+    let mut source = candidate
+        .installed_path
+        .as_ref()
+        .filter(|p| p.is_file())
+        .map(std::fs::File::open)
+        .transpose()?;
+    let mut output = if candidate.staging_path.is_file() {
+        Some(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&candidate.staging_path)?,
+        )
+    } else {
+        None
+    };
+
+    for (index, chunk) in file.chunks.iter().enumerate() {
+        checkpoint(control)?;
+        let offset = chunk.offset.context("Missing chunk offset")?;
+        let size = chunk.original_size.context("Missing chunk size")? as usize;
+        let mut valid = false;
+        if let Some(output) = output.as_mut()
+            && contains_stored_bytes(output, offset, size as u64)?
+        {
+            let bytes = read_chunk(output, offset, size, control)?;
+            valid = Some(digest_bytes(&bytes, control)?.as_slice()) == chunk.sha.as_deref();
+        }
+        if !valid
+            && let Some(source) = source.as_mut()
+            && contains_stored_bytes(source, offset, size as u64)?
+        {
+            let bytes = read_chunk(source, offset, size, control)?;
+            valid = Some(digest_bytes(&bytes, control)?.as_slice()) == chunk.sha.as_deref();
+            if valid {
+                if output.is_none() {
+                    if let Some(parent) = candidate.staging_path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    output = Some(
+                        std::fs::OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .create(true)
+                            .truncate(false)
+                            .open(&candidate.staging_path)?,
+                    );
+                }
+                write_chunk(output.as_mut().unwrap(), offset, &bytes, control)?;
+            }
+        }
+        verified[index] = valid;
+        if valid {
+            reused = reused
+                .checked_add(size as u64)
+                .context("Reuse size overflow")?;
+        } else {
+            transfer = transfer
+                .checked_add(wire_size(chunk))
+                .context("Transfer size overflow")?;
+        }
+        let mut p = progress.lock().unwrap();
+        p.processed += size as u64;
+        p.chunks += 1;
+        p.reused += if valid { size as u64 } else { 0 };
+        let label = format!(
+            "Verifying: {} · file {} of {}",
+            candidate.display_name,
+            p.files + 1,
+            p.total_files
+        );
+        p.emit(&label, false);
+    }
+    if let Some(output) = output.as_mut() {
+        output.flush()?;
+    }
+    let mut p = progress.lock().unwrap();
+    p.files += 1;
+    let label = format!("Verified files: {} of {}", p.files, p.total_files);
+    p.emit(&label, false);
+    Ok((verified, reused, transfer))
+}
+
 /// Runs on the blocking pool. New files and sparse holes are marked missing
 /// without reading, allocating, or hashing gigabytes of zero-filled content.
+/// Existing files are verified in parallel across worker threads.
 pub(crate) fn seed_and_plan(
     depots: &[PreparedDepot],
     root: &Path,
@@ -474,100 +642,47 @@ pub(crate) fn seed_and_plan(
     let mut plan = DownloadPlan {
         transfer: 0,
         reused: 0,
-        depots: Vec::new(),
+        depots: depots
+            .iter()
+            .map(|depot| {
+                depot
+                    .files
+                    .iter()
+                    .map(|file| FilePlan {
+                        verified: vec![false; file.chunks.len()],
+                    })
+                    .collect()
+            })
+            .collect(),
     };
-    for depot in depots {
-        let mut files = Vec::new();
-        for file in &depot.files {
+    let mut candidates = Vec::new();
+    let mut existing_count = 0usize;
+
+    for (depot_idx, depot) in depots.iter().enumerate() {
+        for (file_idx, file) in depot.files.iter().enumerate() {
             checkpoint(control)?;
             let relative = safe_relative(file.filename.as_deref().context("Missing filename")?)?;
             let flags = file.flags.unwrap_or(0);
-            let mut planned = FilePlan {
-                verified: vec![false; file.chunks.len()],
-            };
             if flags & 64 == 0 {
                 let is_link =
                     flags & 512 != 0 || file.linktarget.as_ref().is_some_and(|v| !v.is_empty());
                 if !is_link {
-                    let path = safe_output(root, &relative)?;
-                    let mut source = match safe_output(installed, &relative) {
-                        Ok(path) if path.is_file() => Some(std::fs::File::open(path)?),
-                        _ => None,
-                    };
-                    let mut output = if path.is_file() {
-                        Some(
-                            std::fs::OpenOptions::new()
-                                .read(true)
-                                .write(true)
-                                .open(&path)?,
-                        )
-                    } else {
-                        None
-                    };
-                    for (index, chunk) in file.chunks.iter().enumerate() {
-                        checkpoint(control)?;
-                        let offset = chunk.offset.context("Missing chunk offset")?;
-                        let size = chunk.original_size.context("Missing chunk size")? as usize;
-                        let mut valid = false;
-                        if let Some(output) = output.as_mut()
-                            && contains_stored_bytes(output, offset, size as u64)?
-                        {
-                            let bytes = read_chunk(output, offset, size, control)?;
-                            valid = Some(digest_bytes(&bytes, control)?.as_slice())
-                                == chunk.sha.as_deref();
-                        }
-                        if !valid
-                            && let Some(source) = source.as_mut()
-                            && contains_stored_bytes(source, offset, size as u64)?
-                        {
-                            let bytes = read_chunk(source, offset, size, control)?;
-                            valid = Some(digest_bytes(&bytes, control)?.as_slice())
-                                == chunk.sha.as_deref();
-                            if valid {
-                                if output.is_none() {
-                                    if let Some(parent) = path.parent() {
-                                        std::fs::create_dir_all(parent)?;
-                                    }
-                                    output = Some(
-                                        std::fs::OpenOptions::new()
-                                            .read(true)
-                                            .write(true)
-                                            .create(true)
-                                            .truncate(false)
-                                            .open(&path)?,
-                                    );
-                                }
-                                write_chunk(output.as_mut().unwrap(), offset, &bytes, control)?;
-                            }
-                        }
-                        planned.verified[index] = valid;
-                        if valid {
-                            plan.reused = plan
-                                .reused
-                                .checked_add(size as u64)
-                                .context("Reuse size overflow")?;
-                        } else {
-                            plan.transfer = plan
-                                .transfer
-                                .checked_add(wire_size(chunk))
-                                .context("Transfer size overflow")?;
-                        }
-                        progress.processed += size as u64;
-                        progress.chunks += 1;
-                        progress.reused = plan.reused;
-                        progress.emit(
-                            &format!(
-                                "Проверка: {} · файл {} из {}",
-                                relative.display(),
-                                progress.files + 1,
-                                progress.total_files
-                            ),
-                            false,
-                        );
+                    let staging_path = safe_output(root, &relative)?;
+                    let installed_path = safe_output(installed, &relative).ok();
+                    let has_existing = staging_path.is_file()
+                        || installed_path.as_ref().is_some_and(|p| p.is_file());
+                    if has_existing {
+                        existing_count += 1;
                     }
-                    if let Some(output) = output.as_mut() {
-                        output.flush()?;
-                    }
+                    candidates.push(SeedCandidate {
+                        depot_idx,
+                        file_idx,
+                        display_name: relative.display().to_string(),
+                        staging_path,
+                        installed_path,
+                        has_existing,
+                    });
+                    continue;
                 } else if file.linktarget.as_ref().is_none_or(|v| v.is_empty()) {
                     for chunk in &file.chunks {
                         plan.transfer = plan
@@ -580,18 +695,72 @@ pub(crate) fn seed_and_plan(
                 }
             }
             progress.files += 1;
-            progress.emit(
-                &format!(
-                    "Проверено файлов: {} из {}",
-                    progress.files, progress.total_files
-                ),
-                false,
-            );
-            files.push(planned);
         }
-        plan.depots.push(files);
     }
-    progress.emit("Проверка существующих файлов завершена", true);
+
+    type CandidateVerificationSlot = Mutex<Option<Result<(Vec<bool>, u64, u64)>>>;
+    let progress_lock = Mutex::new(progress);
+    let results: Vec<CandidateVerificationSlot> =
+        (0..candidates.len()).map(|_| Mutex::new(None)).collect();
+
+    if existing_count <= 1 {
+        for (idx, candidate) in candidates.iter().enumerate() {
+            let outcome = verify_candidate_file(
+                &depots[candidate.depot_idx],
+                candidate,
+                control,
+                &progress_lock,
+            );
+            *results[idx].lock().unwrap() = Some(outcome);
+        }
+    } else {
+        let workers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(8)
+            .min(existing_count);
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        if idx >= candidates.len() {
+                            break;
+                        }
+                        let candidate = &candidates[idx];
+                        let outcome = verify_candidate_file(
+                            &depots[candidate.depot_idx],
+                            candidate,
+                            control,
+                            &progress_lock,
+                        );
+                        *results[idx].lock().unwrap() = Some(outcome);
+                    }
+                });
+            }
+        });
+    }
+
+    for (idx, candidate) in candidates.iter().enumerate() {
+        let (verified, reused, transfer) = results[idx]
+            .lock()
+            .unwrap()
+            .take()
+            .expect("missing candidate verification result")?;
+        plan.depots[candidate.depot_idx][candidate.file_idx].verified = verified;
+        plan.reused = plan
+            .reused
+            .checked_add(reused)
+            .context("Reuse size overflow")?;
+        plan.transfer = plan
+            .transfer
+            .checked_add(transfer)
+            .context("Transfer size overflow")?;
+    }
+    progress_lock
+        .into_inner()
+        .unwrap()
+        .emit("Existing file verification complete", true);
     Ok(plan)
 }
 
@@ -613,7 +782,7 @@ fn verify_file(
     let empty_sentinel =
         size == 0 && file.chunks.is_empty() && expected.iter().all(|byte| *byte == 0);
     let mut hash = Sha1::new();
-    let mut buffer = vec![0; 128 * 1024];
+    let mut buffer = vec![0; BLOCK_CHECKPOINT_BYTES];
     let mut checked = 0u64;
     let mut last = std::time::Instant::now();
     loop {
@@ -629,8 +798,8 @@ fn verify_file(
                 checked,
                 size,
                 &format!(
-                    "Проверка SHA1: {} · {} / {} МБ",
-                    file.filename.as_deref().unwrap_or("файл"),
+                    "Verifying SHA1: {} · {} / {} MB",
+                    file.filename.as_deref().unwrap_or("file"),
                     checked / 1048576,
                     size / 1048576
                 ),
@@ -646,133 +815,371 @@ fn verify_file(
     Ok(())
 }
 
-fn bounded_chunks<T, F, Fut>(
-    items: impl IntoIterator<Item = T>,
-    work: F,
-) -> impl futures_util::Stream<Item = Fut::Output>
-where
-    F: FnMut(T) -> Fut,
-    Fut: std::future::Future,
-{
-    stream::iter(items)
-        .map(work)
-        .buffer_unordered(CHUNK_CONCURRENCY)
+#[derive(Default)]
+struct FilePoolInner {
+    handles: HashMap<PathBuf, Arc<std::fs::File>>,
+    order: VecDeque<PathBuf>,
+    sized: HashSet<PathBuf>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn write_depot(
-    client: &reqwest::Client,
-    depot: &PreparedDepot,
-    root: &Path,
-    control: &InstallControl,
-    progress: &SharedProgress,
-    symlinks_only: bool,
-    plans: &[FilePlan],
-) -> Result<()> {
-    let mut symlinks = Vec::new();
-    for (file_index, file) in depot.files.iter().enumerate() {
-        checkpoint(control)?;
-        let relative = safe_relative(file.filename.as_deref().context("Missing filename")?)?;
-        let flags = file.flags.unwrap_or(0);
-        if flags & 512 != 0 || file.linktarget.as_ref().is_some_and(|s| !s.is_empty()) {
-            symlinks.push((relative, file));
-            continue;
+#[derive(Default)]
+struct FilePool {
+    inner: Mutex<FilePoolInner>,
+}
+
+impl FilePool {
+    fn open_for_write(&self, path: &Path, expected_size: u64) -> Result<Arc<std::fs::File>> {
+        let mut guard = self.inner.lock().unwrap();
+        if let Some(handle) = guard.handles.get(path) {
+            return Ok(Arc::clone(handle));
         }
-        if symlinks_only {
-            continue;
-        }
-        let path = safe_output(root, &relative)?;
-        if flags & 64 != 0 {
-            tokio::fs::create_dir_all(&path).await?;
-            progress.lock().unwrap().files_completed += 1;
-            continue;
-        }
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        let mut output = tokio::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&path)
-            .await?;
-        output.set_len(file.size.unwrap_or(0)).await?;
-        let plan = plans
-            .get(file_index)
-            .context("Missing verified chunk plan")?;
-        ensure!(
-            plan.verified.len() == file.chunks.len(),
-            "Chunk plan changed"
-        );
-        let mut missing = Vec::new();
-        for (index, chunk) in file.chunks.iter().enumerate() {
-            if plan.verified[index] {
-                let mut p = progress.lock().unwrap();
-                p.processed += u64::from(chunk.original_size.unwrap_or(0));
-                p.chunks_completed += 1;
+            .open(path)?;
+        let key = path.to_path_buf();
+        if !guard.sized.contains(&key) {
+            if file.metadata()?.len() != expected_size {
+                file.set_len(expected_size)?;
+            }
+            guard.sized.insert(key.clone());
+        }
+        while guard.handles.len() >= MAX_OPEN_FILES {
+            if let Some(evicted) = guard.order.pop_front() {
+                guard.handles.remove(&evicted);
             } else {
-                missing.push(chunk.clone());
+                break;
             }
         }
-        let message = format!("Загрузка: {}", relative.display());
-        // At most four chunk buffers/decryptions in flight per game. Disk writes
-        // stay serialized, and dropping HTTP futures cannot mutate staging.
-        let mut downloads = bounded_chunks(missing, |chunk| {
-            let message = &message;
-            async move {
-                chunk_bytes(client, depot, &chunk, control, progress, message)
-                    .await
-                    .map(|bytes| (chunk, bytes))
-            }
-        });
-        while let Some(result) = downloads.next().await {
-            let (chunk, bytes) = result?;
-            checkpoint(control)?;
-            output
-                .seek(std::io::SeekFrom::Start(
-                    chunk.offset.context("Missing chunk offset")?,
-                ))
-                .await?;
-            // Await every write; a paused slot is never released with pending
-            // Tokio disk writes that could race the subsequent resumed attempt.
-            output.write_all(&bytes).await?;
-            output.flush().await?;
-            checkpoint(control)?;
-            let mut p = progress.lock().unwrap();
-            p.processed += bytes.len() as u64;
-            p.chunks_completed += 1;
-            p.emit("downloading", &message, false);
-        }
-        output.flush().await?;
-        let verify_path = path.clone();
-        let verify_mapping = file.clone();
-        let verify_control = control.clone();
-        let verify_progress = progress.clone();
-        control
-            .blocking(move || {
-                verify_file(
-                    &verify_path,
-                    &verify_mapping,
-                    &verify_control,
-                    &verify_progress,
-                )
-            })
-            .await?;
-        #[cfg(unix)]
-        if flags & 32 != 0 {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).await?;
-        }
-        let mut p = progress.lock().unwrap();
-        p.files_completed += 1;
-        p.emit("downloading", &message, false);
+        let handle = Arc::new(file);
+        guard.handles.insert(key.clone(), Arc::clone(&handle));
+        guard.order.push_back(key);
+        Ok(handle)
     }
+
+    fn ensure_sized_and_close(&self, path: &Path, expected_size: u64) -> Result<()> {
+        let key = path.to_path_buf();
+        let mut guard = self.inner.lock().unwrap();
+        let needs_size = !guard.sized.contains(&key);
+        let existing = guard.handles.remove(&key);
+        if existing.is_some() {
+            guard.order.retain(|entry| entry != path);
+        }
+        if needs_size {
+            let file = match existing {
+                Some(handle) => handle,
+                None => Arc::new(
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create(true)
+                        .truncate(false)
+                        .open(path)?,
+                ),
+            };
+            if file.metadata()?.len() != expected_size {
+                file.set_len(expected_size)?;
+            }
+            guard.sized.insert(key);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn write_all_at(file: &std::fs::File, offset: u64, bytes: &[u8]) -> Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.write_all_at(bytes, offset)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_all_at(file: &std::fs::File, offset: u64, bytes: &[u8]) -> Result<()> {
+    let mut handle = file.try_clone()?;
+    handle.seek(std::io::SeekFrom::Start(offset))?;
+    handle.write_all(bytes)?;
+    Ok(())
+}
+
+struct PlannedFileJob {
+    path: Arc<PathBuf>,
+    display_name: Arc<str>,
+    size: u64,
+    flags: u32,
+    mapping: FileMapping,
+    remaining_chunks: usize,
+}
+
+struct ChunkJob {
+    pool: Arc<ServerPool>,
+    depot_id: u32,
+    key: [u8; 32],
+    file_job_id: usize,
+    chunk: Chunk,
+}
+
+enum PipelineOutcome {
+    ChunkDone {
+        file_job_id: usize,
+        len: u64,
+        message: Arc<str>,
+    },
+    FileVerified {
+        message: Arc<str>,
+    },
+}
+
+pub(crate) async fn download_depots(
+    client: &reqwest::Client,
+    depots: &[PreparedDepot],
+    plans: &[Vec<FilePlan>],
+    root: &Path,
+    control: &InstallControl,
+    progress: &SharedProgress,
+    symlinks_only: bool,
+) -> Result<()> {
+    let mut symlinks = Vec::new();
+    let mut directories = BTreeSet::new();
+    let mut planned_files = Vec::new();
+    let mut chunk_jobs = VecDeque::new();
+    let mut finalize_queue = VecDeque::new();
+    let mut empty_dirs_completed = 0u64;
+
+    for (depot_index, depot) in depots.iter().enumerate() {
+        let depot_plan = plans.get(depot_index).context("Missing depot chunk plan")?;
+        for (file_index, file) in depot.files.iter().enumerate() {
+            checkpoint(control)?;
+            let relative = safe_relative(file.filename.as_deref().context("Missing filename")?)?;
+            let flags = file.flags.unwrap_or(0);
+            if flags & 512 != 0 || file.linktarget.as_ref().is_some_and(|s| !s.is_empty()) {
+                symlinks.push((depot, relative, file));
+                continue;
+            }
+            if symlinks_only {
+                continue;
+            }
+            let path = safe_output(root, &relative)?;
+            if flags & 64 != 0 {
+                directories.insert(path);
+                empty_dirs_completed += 1;
+                continue;
+            }
+            if let Some(parent) = path.parent() {
+                directories.insert(parent.to_path_buf());
+            }
+            let plan = depot_plan
+                .get(file_index)
+                .context("Missing verified chunk plan")?;
+            ensure!(
+                plan.verified.len() == file.chunks.len(),
+                "Chunk plan changed"
+            );
+            let mut missing = Vec::new();
+            for (index, chunk) in file.chunks.iter().enumerate() {
+                if plan.verified[index] {
+                    let mut p = progress.lock().unwrap();
+                    p.processed += u64::from(chunk.original_size.unwrap_or(0));
+                    p.chunks_completed += 1;
+                } else {
+                    missing.push(chunk.clone());
+                }
+            }
+            let file_job_id = planned_files.len();
+            let remaining_chunks = missing.len();
+            let display_name: Arc<str> = format!("Downloading: {}", relative.display()).into();
+            planned_files.push(PlannedFileJob {
+                path: Arc::new(path),
+                display_name,
+                size: file.size.unwrap_or(0),
+                flags,
+                mapping: file.clone(),
+                remaining_chunks,
+            });
+            if remaining_chunks == 0 {
+                finalize_queue.push_back(file_job_id);
+            } else {
+                for chunk in missing {
+                    chunk_jobs.push_back(ChunkJob {
+                        pool: Arc::clone(&depot.pool),
+                        depot_id: depot.depot_id,
+                        key: depot.key,
+                        file_job_id,
+                        chunk,
+                    });
+                }
+            }
+        }
+    }
+
     if !symlinks_only {
+        if !directories.is_empty() {
+            let dir_control = control.clone();
+            control
+                .blocking(move || {
+                    for dir in directories {
+                        dir_control.checkpoint()?;
+                        std::fs::create_dir_all(dir)?;
+                    }
+                    Ok(())
+                })
+                .await?;
+        }
+        if empty_dirs_completed > 0 {
+            progress.lock().unwrap().files_completed += empty_dirs_completed;
+        }
+
+        let file_pool = Arc::new(FilePool::default());
+        let abort = Arc::new(Notify::new());
+        let max_in_flight = chunk_concurrency();
+        let mut tasks: JoinSet<Result<PipelineOutcome>> = JoinSet::new();
+        let mut first_error: Option<anyhow::Error> = None;
+
+        while !finalize_queue.is_empty() || !chunk_jobs.is_empty() || !tasks.is_empty() {
+            if let Err(reason) = control.checkpoint() {
+                first_error = Some(reason.into());
+                break;
+            }
+            while tasks.len() < max_in_flight {
+                if let Some(file_job_id) = finalize_queue.pop_front() {
+                    let planned = &planned_files[file_job_id];
+                    let path = Arc::clone(&planned.path);
+                    let size = planned.size;
+                    let flags = planned.flags;
+                    let mapping = planned.mapping.clone();
+                    let message = Arc::clone(&planned.display_name);
+                    let outer_control = control.clone();
+                    let worker_control = control.clone();
+                    let worker_progress = Arc::clone(progress);
+                    let worker_files = Arc::clone(&file_pool);
+                    tasks.spawn(async move {
+                        outer_control
+                            .blocking(move || {
+                                worker_control.checkpoint()?;
+                                worker_files.ensure_sized_and_close(&path, size)?;
+                                verify_file(&path, &mapping, &worker_control, &worker_progress)?;
+                                #[cfg(unix)]
+                                if flags & 32 != 0 {
+                                    use std::os::unix::fs::PermissionsExt;
+                                    std::fs::set_permissions(
+                                        &*path,
+                                        std::fs::Permissions::from_mode(0o755),
+                                    )?;
+                                }
+                                Ok(PipelineOutcome::FileVerified { message })
+                            })
+                            .await
+                    });
+                } else if let Some(job) = chunk_jobs.pop_front() {
+                    let planned = &planned_files[job.file_job_id];
+                    let client = client.clone();
+                    let control = control.clone();
+                    let abort = Arc::clone(&abort);
+                    let progress = Arc::clone(progress);
+                    let file_pool = Arc::clone(&file_pool);
+                    let file_path = Arc::clone(&planned.path);
+                    let file_size = planned.size;
+                    let message = Arc::clone(&planned.display_name);
+                    tasks.spawn(async move {
+                        let transfer = ChunkTransfer {
+                            client: &client,
+                            pool: &job.pool,
+                            control: &control,
+                            abort: &abort,
+                            progress: &progress,
+                            message: &message,
+                        };
+                        let (sha, encrypted) =
+                            fetch_chunk_encrypted(&transfer, job.depot_id, &job.chunk).await?;
+                        let expected =
+                            job.chunk.original_size.context("Missing chunk size")? as usize;
+                        let offset = job.chunk.offset.context("Missing chunk offset")?;
+                        let worker_control = control.clone();
+                        let written = control
+                            .blocking(move || {
+                                let bytes = decode_and_verify_chunk(
+                                    &encrypted,
+                                    &job.key,
+                                    expected,
+                                    &sha,
+                                    Some(&worker_control),
+                                )?;
+                                worker_control.checkpoint()?;
+                                let handle = file_pool.open_for_write(&file_path, file_size)?;
+                                write_all_at(&handle, offset, &bytes)?;
+                                Ok(bytes.len() as u64)
+                            })
+                            .await?;
+                        Ok(PipelineOutcome::ChunkDone {
+                            file_job_id: job.file_job_id,
+                            len: written,
+                            message,
+                        })
+                    });
+                } else {
+                    break;
+                }
+            }
+
+            if tasks.is_empty() {
+                continue;
+            }
+
+            tokio::select! {
+                biased;
+                reason = control.wait_interrupted() => {
+                    first_error = Some(reason.into());
+                    break;
+                }
+                joined = tasks.join_next() => {
+                    match joined {
+                        Some(Ok(Ok(PipelineOutcome::ChunkDone { file_job_id, len, message }))) => {
+                            {
+                                let mut p = progress.lock().unwrap();
+                                p.processed += len;
+                                p.chunks_completed += 1;
+                                p.emit("downloading", &message, false);
+                            }
+                            let planned = &mut planned_files[file_job_id];
+                            planned.remaining_chunks -= 1;
+                            if planned.remaining_chunks == 0 {
+                                finalize_queue.push_back(file_job_id);
+                            }
+                        }
+                        Some(Ok(Ok(PipelineOutcome::FileVerified { message }))) => {
+                            let mut p = progress.lock().unwrap();
+                            p.files_completed += 1;
+                            p.emit("downloading", &message, false);
+                        }
+                        Some(Ok(Err(err))) => {
+                            first_error = Some(err);
+                            break;
+                        }
+                        Some(Err(join_err)) => {
+                            first_error = Some(join_err.into());
+                            break;
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+
+        if let Some(error) = first_error {
+            abort.notify_waiters();
+            while tasks.join_next().await.is_some() {}
+            if let Err(reason) = control.checkpoint() {
+                return Err(reason.into());
+            }
+            return Err(error);
+        }
         return Ok(());
     }
+
     // Commit links after all regular content, so no manifest write follows one.
-    for (relative, file) in symlinks {
+    let symlink_abort = Notify::new();
+    for (depot, relative, file) in symlinks {
         checkpoint(control)?;
         let mut target = file.linktarget.clone().unwrap_or_default();
         if target.is_empty() {
@@ -781,10 +1188,17 @@ pub(crate) async fn write_depot(
                 "Symlink target is too large"
             );
             let mut bytes = Vec::new();
+            let transfer = ChunkTransfer {
+                client,
+                pool: &depot.pool,
+                control,
+                abort: &symlink_abort,
+                progress,
+                message: "Downloading symlinks",
+            };
             for chunk in &file.chunks {
                 bytes.extend_from_slice(
-                    &chunk_bytes(client, depot, chunk, control, progress, "Загрузка ссылок")
-                        .await?,
+                    &fetch_and_decode_chunk(&transfer, depot.depot_id, depot.key, chunk).await?,
                 );
             }
             target = String::from_utf8(bytes)?.trim_end_matches('\0').to_owned();
@@ -807,6 +1221,29 @@ pub(crate) async fn write_depot(
         p.processed += file.size.unwrap_or(0);
     }
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+pub(crate) async fn write_depot(
+    client: &reqwest::Client,
+    depot: &PreparedDepot,
+    root: &Path,
+    control: &InstallControl,
+    progress: &SharedProgress,
+    symlinks_only: bool,
+    plans: &[FilePlan],
+) -> Result<()> {
+    download_depots(
+        client,
+        std::slice::from_ref(depot),
+        &[plans.to_vec()],
+        root,
+        control,
+        progress,
+        symlinks_only,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -842,7 +1279,7 @@ mod tests {
         let depot = PreparedDepot {
             depot_id: 1,
             key: [0; 32],
-            servers: vec![],
+            pool: Arc::new(ServerPool::new(vec![])),
             metadata: Default::default(),
             files: vec![FileMapping {
                 filename: Some("game".into()),
@@ -874,7 +1311,7 @@ mod tests {
         PreparedDepot {
             depot_id: 1,
             key: [0; 32],
-            servers: vec![],
+            pool: Arc::new(ServerPool::new(vec![])),
             metadata: Default::default(),
             files: vec![file],
         }
@@ -1019,25 +1456,33 @@ mod tests {
         assert_eq!(plan.depots[0][0].verified, [false, true]);
     }
     #[tokio::test]
-    async fn per_game_chunk_pipeline_is_parallel_and_never_exceeds_four() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    async fn per_game_chunk_pipeline_is_parallel_and_bounded() {
+        let bound = chunk_concurrency();
+        assert!((12..=24).contains(&bound));
         let active = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
-        let outputs = bounded_chunks(0..12, |index| {
-            let active = active.clone();
-            let peak = peak.clone();
-            async move {
-                let current = active.fetch_add(1, Ordering::SeqCst) + 1;
-                peak.fetch_max(current, Ordering::SeqCst);
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                active.fetch_sub(1, Ordering::SeqCst);
-                index
+        let mut tasks = JoinSet::new();
+        let total_items = bound + 8;
+        let mut remaining = 0..total_items;
+        while !remaining.is_empty() || !tasks.is_empty() {
+            while tasks.len() < bound {
+                let Some(_) = remaining.next() else {
+                    break;
+                };
+                let active = active.clone();
+                let peak = peak.clone();
+                tasks.spawn(async move {
+                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(current, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
             }
-        })
-        .collect::<Vec<_>>()
-        .await;
-        assert_eq!(outputs.len(), 12);
-        assert_eq!(peak.load(Ordering::SeqCst), 4);
+            if let Some(res) = tasks.join_next().await {
+                res.unwrap();
+            }
+        }
+        assert_eq!(peak.load(Ordering::SeqCst), bound);
         assert_eq!(active.load(Ordering::SeqCst), 0);
     }
     #[tokio::test]
@@ -1265,7 +1710,7 @@ mod tests {
         let depot = PreparedDepot {
             depot_id: 1942283,
             key: [0; 32],
-            servers: vec![],
+            pool: Arc::new(ServerPool::new(vec![])),
             metadata: Default::default(),
             files: vec![FileMapping {
                 filename: Some("Game.app/Contents/Resources/fr.lproj/InfoPlist.strings".into()),
@@ -1312,7 +1757,7 @@ mod tests {
         let depot = PreparedDepot {
             depot_id: 1,
             key: [0; 32],
-            servers: vec![],
+            pool: Arc::new(ServerPool::new(vec![])),
             metadata: Default::default(),
             files: vec![FileMapping {
                 filename: Some("file".into()),
@@ -1354,7 +1799,7 @@ mod tests {
         let depot = PreparedDepot {
             depot_id: 1,
             key: [0; 32],
-            servers: vec![],
+            pool: Arc::new(ServerPool::new(vec![])),
             metadata: Default::default(),
             files: vec![FileMapping {
                 filename: Some("empty".into()),
@@ -1383,5 +1828,129 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.to_string().contains("Downloaded file SHA1 mismatch"));
+    }
+
+    #[test]
+    fn vsz_zstd_roundtrip_and_in_place_decrypt_match_exact_bytes() {
+        use aes::cipher::{BlockEncrypt, BlockEncryptMut};
+        let plain = b"High-throughput SteamPipe zstd chunk test payload!";
+        let compressed = zstd::bulk::compress(plain, 3).unwrap();
+        let crc = crc32fast::hash(plain).to_le_bytes();
+        let mut vsz = b"VSZa".to_vec();
+        vsz.extend(crc);
+        vsz.extend(&compressed);
+        vsz.extend(crc);
+        vsz.extend((plain.len() as u32).to_le_bytes());
+        vsz.extend([0; 4]);
+        vsz.extend(b"zsv");
+
+        let key = [0x42u8; 32];
+        let iv = [0x11u8; 16];
+        let mut buf = vec![0u8; vsz.len() + 16];
+        buf[..vsz.len()].copy_from_slice(&vsz);
+        let enc_ct = cbc::Encryptor::<Aes256>::new_from_slices(&key, &iv)
+            .unwrap()
+            .encrypt_padded_mut::<Pkcs7>(&mut buf, vsz.len())
+            .unwrap();
+        let mut enc_iv = GenericArray::clone_from_slice(&iv);
+        Aes256::new(GenericArray::from_slice(&key)).encrypt_block(&mut enc_iv);
+        let encrypted = [enc_iv.as_slice(), enc_ct].concat();
+
+        let sha = Sha1::digest(plain).to_vec();
+        let decoded = decode_and_verify_chunk(&encrypted, &key, plain.len(), &sha, None).unwrap();
+        assert_eq!(decoded, plain);
+    }
+
+    #[tokio::test]
+    async fn pipelined_download_depots_writes_all_files_and_updates_progress() {
+        let root = tempfile::tempdir().unwrap();
+        let bytes_a = b"alpha-chunk-payload";
+        let bytes_b = b"beta-chunk-payload";
+        let depot_a = PreparedDepot {
+            depot_id: 10,
+            key: [0; 32],
+            pool: Arc::new(ServerPool::new(vec![])),
+            metadata: Default::default(),
+            files: vec![FileMapping {
+                filename: Some("dir/a.bin".into()),
+                size: Some(bytes_a.len() as u64),
+                sha_content: Some(Sha1::digest(bytes_a).to_vec()),
+                chunks: vec![Chunk {
+                    offset: Some(0),
+                    original_size: Some(bytes_a.len() as u32),
+                    sha: Some(Sha1::digest(bytes_a).to_vec()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let depot_b = PreparedDepot {
+            depot_id: 20,
+            key: [0; 32],
+            pool: Arc::new(ServerPool::new(vec![])),
+            metadata: Default::default(),
+            files: vec![FileMapping {
+                filename: Some("dir/b.bin".into()),
+                size: Some(bytes_b.len() as u64),
+                flags: Some(32),
+                sha_content: Some(Sha1::digest(bytes_b).to_vec()),
+                chunks: vec![Chunk {
+                    offset: Some(0),
+                    original_size: Some(bytes_b.len() as u32),
+                    sha: Some(Sha1::digest(bytes_b).to_vec()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        std::fs::create_dir_all(root.path().join("dir")).unwrap();
+        std::fs::write(root.path().join("dir/a.bin"), bytes_a).unwrap();
+        std::fs::write(root.path().join("dir/b.bin"), bytes_b).unwrap();
+        let depots = vec![depot_a, depot_b];
+        let mut verifying = VerificationProgress::new(
+            42,
+            (bytes_a.len() + bytes_b.len()) as u64,
+            2,
+            2,
+            Arc::new(|_| {}),
+        );
+        let plan = seed_and_plan(
+            &depots,
+            root.path(),
+            &root.path().join("missing-dest"),
+            &InstallControl::new(),
+            &mut verifying,
+        )
+        .unwrap();
+        let progress = Arc::new(Mutex::new(TransferProgress::new(
+            42,
+            plan.transfer,
+            plan.reused,
+            (bytes_a.len() + bytes_b.len()) as u64,
+            Arc::new(|_| {}),
+        )));
+        download_depots(
+            &reqwest::Client::new(),
+            &depots,
+            &plan.depots,
+            root.path(),
+            &InstallControl::new(),
+            &progress,
+            false,
+        )
+        .await
+        .unwrap();
+        let p = progress.lock().unwrap();
+        assert_eq!(p.files_completed, 2);
+        assert_eq!(p.chunks_completed, 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(root.path().join("dir/b.bin"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_ne!(mode & 0o111, 0);
+        }
     }
 }

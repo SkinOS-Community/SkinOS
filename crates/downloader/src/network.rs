@@ -2,22 +2,173 @@ use crate::{DepotSelection, SharedConnection, content, proto::*};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
 use prost::Message;
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    time::{Duration, Instant},
+};
 use steam_cm_protocol::{
     emsg::EMsg,
     kv::{KVValue, parse_binary_kv},
     protobuf::*,
 };
 
+const MAX_PREPARED_SERVERS: usize = 6;
+const CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub(crate) struct ServerPool {
+    started_at: Instant,
+    entries: Vec<ServerEntry>,
+}
+
+struct ServerEntry {
+    host: String,
+    token: Option<String>,
+    in_flight: AtomicUsize,
+    failures: AtomicU64,
+    cooldown_until_ms: AtomicU64,
+    ewma_latency_us: AtomicU64,
+}
+
+struct InFlightGuard<'a>(&'a AtomicUsize);
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl ServerPool {
+    pub(crate) fn new(servers: Vec<(String, Option<String>)>) -> Self {
+        Self {
+            started_at: Instant::now(),
+            entries: servers
+                .into_iter()
+                .map(|(host, token)| ServerEntry {
+                    host,
+                    token,
+                    in_flight: AtomicUsize::new(0),
+                    failures: AtomicU64::new(0),
+                    cooldown_until_ms: AtomicU64::new(0),
+                    ewma_latency_us: AtomicU64::new(0),
+                })
+                .collect(),
+        }
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        self.started_at.elapsed().as_millis() as u64
+    }
+
+    fn ordered_candidates(&self) -> Vec<usize> {
+        let now_ms = self.elapsed_ms();
+        let mut indices: Vec<usize> = (0..self.entries.len()).collect();
+        indices.sort_by_key(|&idx| {
+            let entry = &self.entries[idx];
+            let cooldown = entry.cooldown_until_ms.load(Ordering::Relaxed);
+            let cooling = cooldown > now_ms;
+            let in_flight = entry.in_flight.load(Ordering::Relaxed) as u64;
+            let ewma = entry.ewma_latency_us.load(Ordering::Relaxed);
+            let score = in_flight
+                .saturating_mul(250_000)
+                .saturating_add(ewma)
+                .saturating_add((idx as u64).saturating_mul(15_000));
+            (cooling, score, cooldown, idx)
+        });
+        indices
+    }
+
+    fn record_success(&self, idx: usize, elapsed: Duration) {
+        let entry = &self.entries[idx];
+        entry.failures.store(0, Ordering::Relaxed);
+        entry.cooldown_until_ms.store(0, Ordering::Relaxed);
+        let sample = (elapsed.as_micros() as u64).max(1_000);
+        let prev = entry.ewma_latency_us.load(Ordering::Relaxed);
+        let next = if prev == 0 {
+            sample
+        } else {
+            (prev.saturating_mul(3).saturating_add(sample)) / 4
+        };
+        entry.ewma_latency_us.store(next, Ordering::Relaxed);
+    }
+
+    fn record_failure(&self, idx: usize) {
+        let entry = &self.entries[idx];
+        let count = entry
+            .failures
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        let backoff_ms = 500u64
+            .saturating_mul(1u64 << count.saturating_sub(1).min(4))
+            .min(8_000);
+        entry.cooldown_until_ms.store(
+            self.elapsed_ms().saturating_add(backoff_ms),
+            Ordering::Relaxed,
+        );
+    }
+
+    pub(crate) async fn fetch_with_progress(
+        &self,
+        client: &reqwest::Client,
+        path: &str,
+        max_bytes: usize,
+        received: &mut (dyn FnMut(usize) + Send),
+    ) -> Result<Vec<u8>> {
+        let mut last = "content server unavailable".to_owned();
+        for idx in self.ordered_candidates() {
+            let entry = &self.entries[idx];
+            let mut url = reqwest::Url::parse(&format!("https://{}/{path}", entry.host))?;
+            if let Some(token) = entry.token.as_deref().filter(|v| !v.is_empty()) {
+                url.set_query(Some(token.trim_start_matches('?')));
+            }
+            entry.in_flight.fetch_add(1, Ordering::Relaxed);
+            let _guard = InFlightGuard(&entry.in_flight);
+            let started = Instant::now();
+            let response = match client.get(url).send().await {
+                Ok(response) => response,
+                Err(error) => {
+                    self.record_failure(idx);
+                    last = if error.is_timeout() {
+                        "request timed out"
+                    } else {
+                        "connection failed"
+                    }
+                    .into();
+                    continue;
+                }
+            };
+            if !response.status().is_success() {
+                self.record_failure(idx);
+                last = format!("HTTP {}", response.status().as_u16());
+                continue;
+            }
+            if response
+                .content_length()
+                .is_some_and(|len| len > max_bytes as u64)
+            {
+                bail!("Content response exceeds size limit")
+            }
+            match read_response(response, max_bytes, received).await {
+                Ok(data) => {
+                    self.record_success(idx, started.elapsed());
+                    return Ok(data);
+                }
+                Err(_) => {
+                    self.record_failure(idx);
+                    last = "content transfer interrupted".into();
+                }
+            }
+        }
+        bail!("Failed to fetch game files: {last}")
+    }
+}
+
 pub(crate) struct PreparedDepot {
     pub depot_id: u32,
     pub key: [u8; 32],
-    pub servers: Vec<(String, Option<String>)>,
+    pub pool: std::sync::Arc<ServerPool>,
     pub files: Vec<FileMapping>,
     pub metadata: ManifestMetadata,
 }
-
-const MAX_PREPARED_SERVERS: usize = 6;
 
 async fn request<Req: Message, Resp: Message + Default>(
     connection: &SharedConnection,
@@ -69,56 +220,161 @@ async fn service<Req: Message, Resp: Message + Default>(
 }
 
 pub(crate) async fn app_info(connection: &SharedConnection, appid: u32) -> Result<KVValue> {
-    let tokens: CMsgClientPicsAccessTokenResponse = request(
+    let mut map = app_infos(connection, &[appid]).await?;
+    map.remove(&appid)
+        .context("Steam did not return app metadata")
+}
+
+pub(crate) async fn app_infos(
+    connection: &SharedConnection,
+    appids: &[u32],
+) -> Result<HashMap<u32, KVValue>> {
+    let mut unique: Vec<u32> = appids.iter().copied().filter(|&id| id != 0).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut token_map: HashMap<u32, u64> = HashMap::with_capacity(unique.len());
+    let token_futs: Vec<_> = unique
+        .chunks(250)
+        .map(|chunk| request_app_access_tokens(connection, chunk.to_vec()))
+        .collect();
+    let mut token_batches = futures_util::stream::iter(token_futs).buffer_unordered(4);
+
+    while let Some(tokens) = token_batches.next().await {
+        let tokens = tokens?;
+        for denied in &tokens.app_denied_tokens {
+            if unique.binary_search(denied).is_ok() {
+                bail!("Steam denied access to app metadata");
+            }
+        }
+        for token in tokens.app_access_tokens {
+            if let (Some(appid), Some(access_token)) = (token.appid, token.access_token) {
+                token_map.insert(appid, access_token);
+            }
+        }
+    }
+
+    let expected: HashSet<u32> = unique.iter().copied().collect();
+    let mut results = HashMap::with_capacity(unique.len());
+    let info_futs: Vec<_> = unique
+        .chunks(100)
+        .map(|chunk| {
+            let apps = chunk
+                .iter()
+                .map(|appid| c_msg_client_pics_product_info_request::AppInfo {
+                    appid: Some(*appid),
+                    access_token: Some(token_map.get(appid).copied().unwrap_or(0)),
+                    only_public_obsolete: Some(false),
+                })
+                .collect();
+            product_info_stream(connection, apps)
+        })
+        .collect();
+    let mut info_batches = futures_util::stream::iter(info_futs).buffer_unordered(4);
+
+    while let Some(responses) = info_batches.next().await {
+        for response in responses? {
+            for app in response.apps {
+                let Some(appid) = app.appid else { continue };
+                if !expected.contains(&appid) {
+                    continue;
+                }
+                ensure!(
+                    app.missing_token != Some(true),
+                    "App metadata requires a valid access token"
+                );
+                let kv = decode_app_info(&app.buffer.context("App metadata is empty")?)?;
+                results.insert(appid, kv);
+            }
+        }
+    }
+
+    ensure!(
+        results.len() == expected.len(),
+        "Steam did not return app metadata"
+    );
+    Ok(results)
+}
+
+async fn request_app_access_tokens(
+    connection: &SharedConnection,
+    appids: Vec<u32>,
+) -> Result<CMsgClientPicsAccessTokenResponse> {
+    request(
         connection,
         EMsg::ClientPICSAccessTokenRequest,
         None,
         &CMsgClientPicsAccessTokenRequest {
-            appids: vec![appid],
+            appids,
             packageids: vec![],
         },
     )
-    .await?;
-    ensure!(
-        !tokens.app_denied_tokens.contains(&appid),
-        "Steam denied access to app metadata"
-    );
-    let token = tokens
-        .app_access_tokens
-        .iter()
-        .find(|t| t.appid == Some(appid))
-        .and_then(|t| t.access_token)
-        .unwrap_or(0);
-    let response: CMsgClientPicsProductInfoResponse = request(
-        connection,
-        EMsg::ClientPICSProductInfoRequest,
-        None,
-        &CMsgClientPicsProductInfoRequest {
-            apps: vec![c_msg_client_pics_product_info_request::AppInfo {
-                appid: Some(appid),
-                access_token: Some(token),
-                only_public_obsolete: Some(false),
-            }],
-            single_response: Some(true),
-            meta_data_only: Some(false),
-            ..Default::default()
-        },
-    )
-    .await?;
-    ensure!(
-        response.response_pending != Some(true),
-        "Incomplete app metadata response"
-    );
-    let app = response
-        .apps
-        .into_iter()
-        .find(|app| app.appid == Some(appid))
-        .context("Steam did not return app metadata")?;
-    ensure!(
-        app.missing_token != Some(true),
-        "App metadata requires a valid access token"
-    );
-    decode_app_info(&app.buffer.context("App metadata is empty")?)
+    .await
+}
+
+async fn product_info_stream(
+    connection: &SharedConnection,
+    apps: Vec<c_msg_client_pics_product_info_request::AppInfo>,
+) -> Result<Vec<CMsgClientPicsProductInfoResponse>> {
+    let body = CMsgClientPicsProductInfoRequest {
+        apps,
+        single_response: Some(false),
+        meta_data_only: Some(false),
+        ..Default::default()
+    };
+    let (job_id, mut rx) = {
+        let conn = connection.lock().await;
+        let state = conn.state_snapshot().await;
+        ensure!(
+            state.steamid.is_some() && state.close_reason.is_none(),
+            "Steam session disconnected"
+        );
+        conn.send_request_stream(
+            EMsg::ClientPICSProductInfoRequest,
+            CMsgProtoBufHeader {
+                steamid: state.steamid,
+                client_sessionid: state.client_session_id,
+                ..Default::default()
+            },
+            &body,
+        )
+        .await?
+    };
+
+    let mut responses = Vec::new();
+    loop {
+        let packet = match tokio::time::timeout(Duration::from_secs(40), rx.recv()).await {
+            Ok(Some(Ok(packet))) => packet,
+            Ok(Some(Err(error))) => {
+                connection.lock().await.end_stream(job_id).await;
+                return Err(error.into());
+            }
+            Ok(None) => {
+                connection.lock().await.end_stream(job_id).await;
+                bail!("Incomplete app metadata response");
+            }
+            Err(_) => {
+                connection.lock().await.end_stream(job_id).await;
+                bail!("Steam request timed out");
+            }
+        };
+        if let Some(result) = packet.header.eresult
+            && result != 1
+        {
+            connection.lock().await.end_stream(job_id).await;
+            bail!("Steam rejected the request (result {result})");
+        }
+        let response: CMsgClientPicsProductInfoResponse = packet.decode_body()?;
+        let pending = response.response_pending.unwrap_or(false);
+        responses.push(response);
+        if !pending {
+            connection.lock().await.end_stream(job_id).await;
+            return Ok(responses);
+        }
+    }
 }
 
 fn servers_request(download_region_id: Option<u32>) -> Result<ServersRequest> {
@@ -266,6 +522,7 @@ pub(crate) async fn prepare_depot(
     // Token lookup is optional: a slow token endpoint must not multiply a
     // 40-second timeout by six hosts before the first manifest is downloaded.
     // Depot key and manifest code above remain mandatory license checks.
+    // Fetch CDN auth tokens across all prepared servers in parallel.
     let servers = futures_util::stream::iter(hosts.iter().take(MAX_PREPARED_SERVERS).cloned())
         .map(|host| async move {
             let token = tokio::time::timeout(
@@ -286,7 +543,7 @@ pub(crate) async fn prepare_depot(
             .and_then(|r| r.token);
             (host.clone(), token)
         })
-        .buffered(3)
+        .buffered(MAX_PREPARED_SERVERS)
         .collect::<Vec<_>>()
         .await;
     let path = format!(
@@ -303,64 +560,21 @@ pub(crate) async fn prepare_depot(
     Ok(PreparedDepot {
         depot_id: selection.depot_id,
         key,
-        servers,
+        pool: std::sync::Arc::new(ServerPool::new(servers)),
         files,
         metadata,
     })
 }
 
-/// Content tokens are a full query string, per SteamKit's CDN.Client.BuildCommand.
-/// Never put token-bearing URLs or reqwest's full error string into user logs.
 pub(crate) async fn fetch(
     client: &reqwest::Client,
     servers: &[(String, Option<String>)],
     path: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>> {
-    fetch_with_progress(client, servers, path, max_bytes, &mut |_| {}).await
-}
-
-pub(crate) async fn fetch_with_progress(
-    client: &reqwest::Client,
-    servers: &[(String, Option<String>)],
-    path: &str,
-    max_bytes: usize,
-    received: &mut (dyn FnMut(usize) + Send),
-) -> Result<Vec<u8>> {
-    let mut last = "content server unavailable".to_owned();
-    for (host, token) in servers {
-        let mut url = reqwest::Url::parse(&format!("https://{host}/{path}"))?;
-        if let Some(token) = token.as_deref().filter(|v| !v.is_empty()) {
-            url.set_query(Some(token.trim_start_matches('?')));
-        }
-        let response = match client.get(url).send().await {
-            Ok(response) => response,
-            Err(error) => {
-                last = if error.is_timeout() {
-                    "request timed out"
-                } else {
-                    "connection failed"
-                }
-                .into();
-                continue;
-            }
-        };
-        if !response.status().is_success() {
-            last = format!("HTTP {}", response.status().as_u16());
-            continue;
-        }
-        if response
-            .content_length()
-            .is_some_and(|len| len > max_bytes as u64)
-        {
-            bail!("Content response exceeds size limit")
-        }
-        match read_response(response, max_bytes, received).await {
-            Ok(data) => return Ok(data),
-            Err(_) => last = "content transfer interrupted".into(),
-        }
-    }
-    bail!("Не удалось получить файлы игры: {last}")
+    ServerPool::new(servers.to_vec())
+        .fetch_with_progress(client, path, max_bytes, &mut |_| {})
+        .await
 }
 
 async fn read_response(
@@ -368,9 +582,20 @@ async fn read_response(
     max_bytes: usize,
     received: &mut (dyn FnMut(usize) + Send),
 ) -> Result<Vec<u8>> {
+    let hint = response
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .map(|len| len.min(max_bytes))
+        .unwrap_or(0);
     let mut stream = response.bytes_stream();
-    let mut data = Vec::new();
-    while let Some(item) = stream.next().await {
+    let mut data = Vec::with_capacity(hint);
+    loop {
+        let item = tokio::time::timeout(CHUNK_IDLE_TIMEOUT, stream.next())
+            .await
+            .map_err(|_| anyhow::anyhow!("Content transfer stalled"))?;
+        let Some(item) = item else {
+            break;
+        };
         let bytes = item.map_err(|_| anyhow::anyhow!("Content transfer interrupted"))?;
         ensure!(
             data.len().saturating_add(bytes.len()) <= max_bytes,
@@ -629,6 +854,26 @@ mod tests {
         );
         assert!(root.get("depots").unwrap().get("1942282").is_some());
     }
+    #[test]
+    fn server_pool_spreads_inflight_load_and_demotes_failing_hosts() {
+        let pool = ServerPool::new(vec![
+            ("cdn-a.example".into(), None),
+            ("cdn-b.example".into(), None),
+            ("cdn-c.example".into(), None),
+        ]);
+        assert_eq!(pool.ordered_candidates(), vec![0, 1, 2]);
+        // Simulate in-flight request on host 0: host 1 becomes top candidate.
+        pool.entries[0].in_flight.store(1, Ordering::Relaxed);
+        assert_eq!(pool.ordered_candidates()[0], 1);
+        pool.entries[0].in_flight.store(0, Ordering::Relaxed);
+        // Simulate failure on host 0: cooldown moves it to the back immediately.
+        pool.record_failure(0);
+        assert_eq!(pool.ordered_candidates(), vec![1, 2, 0]);
+        // Recovery clears failure penalty.
+        pool.record_success(0, Duration::from_millis(12));
+        assert_eq!(pool.ordered_candidates()[0], 0);
+    }
+
     #[test]
     fn accepts_binary_pics_root_contents() {
         let bytes = b"\0appinfo\0\0common\0\x01oslist\0macos\0\x08\x08";
