@@ -18,6 +18,8 @@ static _Atomic(pid_t) last_game_pid=0;
 static _Atomic(pid_t) last_game_group=0;
 static _Atomic(uint64_t) last_game_started_microseconds=0;
 static NSString *last_game_executable;
+static _Thread_local bool in_native_spawn=false;
+bool skinos_in_native_launch(void) { return in_native_spawn; }
 pid_t skinos_last_game_pid(void) { return atomic_load(&last_game_pid); }
 pid_t skinos_last_game_group(void) { return atomic_load(&last_game_group); }
 uint64_t skinos_last_game_started_microseconds(void) { return atomic_load(&last_game_started_microseconds); }
@@ -29,10 +31,25 @@ const char *skinos_last_game_executable(void) { return last_game_executable.file
 @implementation SkinOsChildProcess
 @end
 
-static id rejected(NSError **error,const char *reason) {
+static void log_denial(const char *reason) {
     fprintf(stderr,"SKINOS_LAUNCH denied reason=%s\n",reason);fflush(stderr);
+}
+static id rejected(NSError **error,const char *reason) {
+    log_denial(reason);
     if (error) *error=[NSError errorWithDomain:@"dev.skinos.launch" code:EPERM userInfo:@{NSLocalizedDescriptionKey:@"Launch context was rejected"}];
     return nil;
+}
+static NSMutableDictionary<NSString *,NSString *> *parse_env_array(char *const entries[]) {
+    NSMutableDictionary<NSString *,NSString *> *dict=[NSMutableDictionary dictionary];
+    for (size_t i=0;entries && entries[i];i++) {
+        NSString *line=[NSString stringWithUTF8String:entries[i]];
+        if (!line) continue;
+        NSRange equal=[line rangeOfString:@"="];
+        if (equal.location!=NSNotFound && equal.location>0) {
+            dict[[line substringToIndex:equal.location]]=[line substringFromIndex:equal.location+1];
+        }
+    }
+    return dict;
 }
 static NSString *configured(const char *name) {
     const char *value=getenv(name);
@@ -69,63 +86,55 @@ static bool string_arguments(id value) {
 // original $0, positional arguments and cwd. No path is interpolated as code.
 static NSString *const scriptBootstrap=@"export DYLD_INSERT_LIBRARIES=\"$SKINOS_ADAPTER_PATH\"; . \"$0\"";
 
-static id native_launch(id object,SEL selector,NSURL *url,NSWorkspaceLaunchOptions options,NSDictionary *configuration,NSError **error) {
-    (void)object;(void)selector;(void)options;
+static int launch_validated_target(NSString *rawTarget,NSDictionary *provided,id fallbackArguments,pid_t *outPid,const char **rejectionReason) {
     const char *expected=getenv("SKINOS_LAUNCH_APP_ID");
     NSString *selected=configured("SKINOS_GAME_BUNDLE");
-    if (!url.isFileURL || !selected || !expected) return rejected(error,"non_file_or_unconfigured_target");
-    NSString *target=resolved(url.path);
+    if (!rawTarget || !selected || !expected) { *rejectionReason="non_file_or_unconfigured_target"; return EPERM; }
+    NSString *target=resolved(rawTarget);
     NSString *allowed=resolved(selected);
     NSString *root=resolved(configured("SKINOS_GAME_INSTALL_ROOT"));
-    if (!target || ![target isEqualToString:allowed]) return rejected(error,"different_application");
-    if (!contained(target,root)) return rejected(error,"target_outside_installation");
-    id provided=configuration[NSWorkspaceLaunchConfigurationEnvironment];
-    if (![provided isKindOfClass:[NSDictionary class]]) return rejected(error,"missing_steam_environment");
-    for (id key in provided) if (![key isKindOfClass:[NSString class]] || ![provided[key] isKindOfClass:[NSString class]]) return rejected(error,"invalid_steam_environment");
+    if (!target || ![target isEqualToString:allowed]) { *rejectionReason="different_application"; return EPERM; }
+    if (!contained(target,root)) { *rejectionReason="target_outside_installation"; return EPERM; }
+    if (![provided isKindOfClass:[NSDictionary class]]) { *rejectionReason="missing_steam_environment"; return EPERM; }
+    for (id key in provided) if (![key isKindOfClass:[NSString class]] || ![provided[key] isKindOfClass:[NSString class]]) { *rejectionReason="invalid_steam_environment"; return EPERM; }
     NSString *appid=provided[@"SteamAppId"];
     NSString *gameid=provided[@"SteamGameId"];
     bool valid=skinos_launch_context_valid(expected,appid.UTF8String,gameid.UTF8String);
     fprintf(stderr,"SKINOS_LAUNCH context appid_matches=%d gameid_matches=%d client_launch_present=%d valid=%d\n",appid && strcmp(expected,appid.UTF8String)==0,gameid && strcmp(expected,gameid.UTF8String)==0,provided[@"SteamClientLaunch"]!=nil,valid);fflush(stderr);
-    if (!valid) return rejected(error,"missing_or_wrong_steam_context");
+    if (!valid) { *rejectionReason="missing_or_wrong_steam_context"; return EPERM; }
     NSString *kind=configured("SKINOS_NATIVE_TARGET_KIND");
     NSString *executable=nil;
     NSMutableArray<NSString *> *prefix=[NSMutableArray array];
     if ([kind isEqualToString:@"bundle"]) {
         executable=resolved([NSBundle bundleWithPath:target].executablePath);
-        if (!contained(executable,target) || !regular_macho(executable)) return rejected(error,"invalid_bundle_executable");
+        if (!contained(executable,target) || !regular_macho(executable)) { *rejectionReason="invalid_bundle_executable"; return EPERM; }
     } else if ([kind isEqualToString:@"binary"]) {
         executable=target;
-        if (!regular_macho(executable)) return rejected(error,"invalid_native_binary");
+        if (!regular_macho(executable)) { *rejectionReason="invalid_native_binary"; return EPERM; }
     } else if ([kind isEqualToString:@"script"]) {
         executable=configured("SKINOS_NATIVE_INTERPRETER");
-        if (!([executable isEqualToString:@"/bin/sh"] || [executable isEqualToString:@"/bin/bash"])) return rejected(error,"unsupported_script_interpreter");
+        if (!([executable isEqualToString:@"/bin/sh"] || [executable isEqualToString:@"/bin/bash"])) { *rejectionReason="unsupported_script_interpreter"; return EPERM; }
         NSString *option=configured("SKINOS_NATIVE_INTERPRETER_ARGUMENT");
         if (option) {
             NSCharacterSet *flags=[NSCharacterSet characterSetWithCharactersInString:@"eufvx"];
-            if (![option hasPrefix:@"-"] || option.length<2 || [[option substringFromIndex:1] rangeOfCharacterFromSet:flags.invertedSet].location!=NSNotFound) return rejected(error,"unsupported_script_option");
+            if (![option hasPrefix:@"-"] || option.length<2 || [[option substringFromIndex:1] rangeOfCharacterFromSet:flags.invertedSet].location!=NSNotFound) { *rejectionReason="unsupported_script_option"; return EPERM; }
             [prefix addObject:option];
         }
         [prefix addObjectsFromArray:@[@"-c",scriptBootstrap,target]];
-    } else return rejected(error,"unknown_native_target_kind");
-    if (![resolved(configured("SKINOS_NATIVE_EXECUTABLE")) isEqualToString:([kind isEqualToString:@"script"] ? target : executable)]) return rejected(error,"selected_executable_changed");
+    } else { *rejectionReason="unknown_native_target_kind"; return EPERM; }
+    if (![resolved(configured("SKINOS_NATIVE_EXECUTABLE")) isEqualToString:([kind isEqualToString:@"script"] ? target : executable)]) { *rejectionReason="selected_executable_changed"; return EPERM; }
     NSString *cwd=resolved(configured("SKINOS_GAME_WORKING_DIR"));
     BOOL cwdDirectory=NO;
-    if (!cwd || !([cwd isEqualToString:root] || contained(cwd,root)) || ![[NSFileManager defaultManager] fileExistsAtPath:cwd isDirectory:&cwdDirectory] || !cwdDirectory) return rejected(error,"invalid_working_directory");
+    if (!cwd || !([cwd isEqualToString:root] || contained(cwd,root)) || ![[NSFileManager defaultManager] fileExistsAtPath:cwd isDirectory:&cwdDirectory] || !cwdDirectory) { *rejectionReason="invalid_working_directory"; return EPERM; }
     const char *adapter=getenv("SKINOS_ADAPTER_PATH");
     const char *service=getenv("SKINOS_IPC_SERVICE_NAME");
-    if (!adapter || !service || strncmp(service,"dev.skinos.ipctool.",19)!=0) return rejected(error,"owned_broker_missing");
+    if (!adapter || !service || strncmp(service,"dev.skinos.ipctool.",19)!=0) { *rejectionReason="owned_broker_missing"; return EPERM; }
     const char *lockValue=getenv("SKINOS_PROFILE_LOCK_FD");
     char *lockEnd=NULL;
     errno=0;
     long lockFD=lockValue ? strtol(lockValue,&lockEnd,10) : -1;
-    if (!lockValue || lockEnd==lockValue || *lockEnd || errno || lockFD<=STDERR_FILENO || lockFD>INT_MAX || fcntl((int)lockFD,F_GETFD)<0) return rejected(error,"profile_lock_missing");
-    NSMutableDictionary<NSString *,NSString *> *environment=[NSMutableDictionary dictionary];
-    for (char **entry=environ;entry && *entry;entry++) {
-        NSString *line=[NSString stringWithUTF8String:*entry];
-        if (!line) continue;
-        NSRange equal=[line rangeOfString:@"="];
-        if (equal.location!=NSNotFound) environment[[line substringToIndex:equal.location]]=[line substringFromIndex:equal.location+1];
-    }
+    if (!lockValue || lockEnd==lockValue || *lockEnd || errno || lockFD<=STDERR_FILENO || lockFD>INT_MAX || fcntl((int)lockFD,F_GETFD)<0) { *rejectionReason="profile_lock_missing"; return EPERM; }
+    NSMutableDictionary<NSString *,NSString *> *environment=parse_env_array(environ);
     [environment addEntriesFromDictionary:provided];
     [environment removeObjectForKey:@"SKINOS_PROFILE_LOCK_FD"];
     environment[@"DYLD_INSERT_LIBRARIES"]=[NSString stringWithUTF8String:adapter];
@@ -133,17 +142,17 @@ static id native_launch(id object,SEL selector,NSURL *url,NSWorkspaceLaunchOptio
     environment[@"SKINOS_LAUNCH_APP_ID"]=[NSString stringWithUTF8String:expected];
     environment[@"SKINOS_COMPONENT_ROLE"]=@"game";
     environment[@"SKINOS_IPC_SERVICE_NAME"]=[NSString stringWithUTF8String:service];
-    id arguments=configuration[NSWorkspaceLaunchConfigurationArguments] ?: @[];
+    id arguments=fallbackArguments ?: @[];
     const char *requestedArguments=getenv("SKINOS_GAME_ARGUMENTS_JSON");
     if (requestedArguments) {
         NSData *data=[[NSString stringWithUTF8String:requestedArguments] dataUsingEncoding:NSUTF8StringEncoding];
         arguments=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     }
-    if (!string_arguments(arguments)) return rejected(error,"invalid_arguments");
+    if (!string_arguments(arguments)) { *rejectionReason="invalid_arguments"; return EPERM; }
     [prefix addObjectsFromArray:arguments];
     char **argv=calloc(prefix.count+2,sizeof(char *));
     char **envp=calloc(environment.count+1,sizeof(char *));
-    if (!argv || !envp) { free(argv);free(envp);return rejected(error,"allocation_failure"); }
+    if (!argv || !envp) { free(argv);free(envp); *rejectionReason="allocation_failure"; return ENOMEM; }
     argv[0]=strdup(executable.fileSystemRepresentation);
     for (NSUInteger i=0;i<prefix.count;i++) argv[i+1]=strdup(prefix[i].UTF8String);
     NSUInteger index=0;
@@ -171,21 +180,81 @@ static id native_launch(id object,SEL selector,NSURL *url,NSWorkspaceLaunchOptio
     if (!setup && gettimeofday(&started,NULL)!=0) setup=errno ? errno : EINVAL;
     uint64_t startedMicroseconds=(uint64_t)started.tv_sec*1000000ULL+(uint64_t)started.tv_usec;
     pid_t pid=0;
+    in_native_spawn=true;
+    // Direct Mach-O binaries run with NULL attributes so macOS selects the
+    // native host slice rather than forcing an Intel-first binpref order.
     int result=setup ? setup : posix_spawn(&pid,executable.fileSystemRepresentation,&actions,script ? &attributes : NULL,argv,envp);
+    in_native_spawn=false;
     if (attributesInitialized) posix_spawnattr_destroy(&attributes);
     if (initialized) posix_spawn_file_actions_destroy(&actions);
     for (NSUInteger i=0;argv[i];i++) free(argv[i]);
     for (NSUInteger i=0;envp[i];i++) free(envp[i]);
     free(argv);free(envp);
-    if (result!=0) return rejected(error,setup ? "native_spawn_setup_failed" : "native_spawn_failed");
+    if (result!=0) {
+        fprintf(stderr,"SKINOS_LAUNCH spawn errno=%d (%s)\n",result,strerror(result));fflush(stderr);
+        *rejectionReason=setup ? "native_spawn_setup_failed" : "native_spawn_failed";
+        return result;
+    }
     last_game_executable=executable;
     atomic_store(&last_game_started_microseconds,startedMicroseconds);
     atomic_store(&last_game_group,script ? pid : 0);
     atomic_store(&last_game_pid,pid);
     fprintf(stderr,"SKINOS_LAUNCH spawned pid=%d appid=%s kind=%s\n",pid,expected,kind.UTF8String);fflush(stderr);
+    *outPid=pid;
+    return 0;
+}
+static id native_launch(id object,SEL selector,NSURL *url,NSWorkspaceLaunchOptions options,NSDictionary *configuration,NSError **error) {
+    (void)object;(void)selector;(void)options;
+    if (!url.isFileURL) return rejected(error,"non_file_or_unconfigured_target");
+    const char *reason=NULL;
+    pid_t pid=0;
+    if (launch_validated_target(url.path,configuration[NSWorkspaceLaunchConfigurationEnvironment],configuration[NSWorkspaceLaunchConfigurationArguments] ?: @[],&pid,&reason)!=0) {
+        return rejected(error,reason ?: "native_spawn_failed");
+    }
     SkinOsChildProcess *process=[SkinOsChildProcess new];
     process.processIdentifier=pid;
     return process;
+}
+bool skinos_posix_launch(pid_t *pid,const char *path,char *const argv[],char *const env[],int *spawn_result) {
+    if (in_native_spawn || !path) return false;
+    const char *role=getenv("SKINOS_COMPONENT_ROLE");
+    const char *kind=getenv("SKINOS_NATIVE_TARGET_KIND");
+    if (!role || strcmp(role,"runtime")!=0 || !kind || strcmp(kind,"binary")!=0) return false;
+    @autoreleasepool {
+        NSString *rawPath=[NSString stringWithUTF8String:path];
+        NSString *target=resolved(rawPath);
+        NSString *allowed=resolved(configured("SKINOS_GAME_BUNDLE"));
+        NSString *expectedNative=resolved(configured("SKINOS_NATIVE_EXECUTABLE"));
+        if (!target || !allowed || !expectedNative || ![target isEqualToString:allowed] || ![target isEqualToString:expectedNative]) return false;
+        if (!pid) {
+            if (spawn_result) *spawn_result=EINVAL;
+            return true;
+        }
+        NSMutableDictionary<NSString *,NSString *> *provided=parse_env_array(env);
+        NSMutableArray<NSString *> *fallbackArguments=[NSMutableArray array];
+        if (argv && argv[0]) {
+            for (size_t i=1;argv[i];i++) {
+                NSString *arg=[NSString stringWithUTF8String:argv[i]];
+                if (!arg) {
+                    log_denial("invalid_arguments");
+                    if (spawn_result) *spawn_result=EPERM;
+                    return true;
+                }
+                [fallbackArguments addObject:arg];
+            }
+        }
+        const char *reason=NULL;
+        pid_t spawnedPid=0;
+        int result=launch_validated_target(rawPath,provided,fallbackArguments,&spawnedPid,&reason);
+        if (result==0) {
+            *pid=spawnedPid;
+            if (spawn_result) *spawn_result=0;
+            return true;
+        }
+        log_denial(reason ?: "native_spawn_failed");
+        if (spawn_result) *spawn_result=result;
+        return true;
+    }
 }
 static id native_open_url(id object,SEL selector,NSURL *url,NSWorkspaceLaunchOptions options,NSDictionary *configuration,NSError **error) {
     return native_launch(object,selector,url,options,configuration,error);
