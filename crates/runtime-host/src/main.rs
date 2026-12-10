@@ -33,6 +33,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const AUDITED_RUNTIME: &str = "035722a42c74989fa38c7efe0d735fdb38444e1102c92246652b5d913d019840";
+const ROSETTA_RUNTIME_PATH: &str = "/Library/Apple/usr/libexec/oah/libRosettaRuntime";
+const ROSETTA_RUNTIME_RULE: &str = "(literal \"/Library/Apple/usr/libexec/oah/libRosettaRuntime\")";
 const USAGE: &str = "Usage: skinos-runtime-host probe [--runtime PATH] [--state-root PATH] [--phase load|factory|global] [--json]\n\nRuns original Valve code in a bounded, sandboxed child process. No existing account state or network access. No Steam UI or game is started.";
 
 type Result<T> = std::result::Result<T, String>;
@@ -469,6 +471,12 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
             read_paths.push(format!("(literal (param \"{key}\"))"));
             parameters.push((key, path));
         }
+        // Wine / NotProton spawns x86_64 binaries under Rosetta 2 on Apple Silicon.
+        require_rosetta_if_needed(
+            &["x86_64".to_owned()],
+            std::path::Path::new(ROSETTA_RUNTIME_PATH).exists(),
+        )?;
+        read_paths.push(ROSETTA_RUNTIME_RULE.into());
         // The compatibility runner is launched directly; it never hands off to Steam.app.
         profile.push_str("\n(deny process-exec (literal \"/usr/bin/open\"))\n");
     }
@@ -497,10 +505,13 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                 .iter()
                 .any(|arch| arch == "x86_64")
         {
+            require_rosetta_if_needed(
+                &plan.target_architectures,
+                std::path::Path::new(ROSETTA_RUNTIME_PATH).exists(),
+            )?;
             // Rosetta's system runtime is outside /System/Library. Intel game
             // executables require this read even though no user-data access is needed.
-            read_paths
-                .push("(literal \"/Library/Apple/usr/libexec/oah/libRosettaRuntime\")".into());
+            read_paths.push(ROSETTA_RUNTIME_RULE.into());
         }
         profile.push_str("\n(deny process-exec (literal \"/usr/bin/open\"))\n");
     }
@@ -792,6 +803,24 @@ fn owned_runtime() -> Result<PathBuf> {
     runtime_bundle::prepare()
 }
 
+fn require_rosetta_if_needed(
+    target_architectures: &[String],
+    rosetta_available: bool,
+) -> Result<()> {
+    if cfg!(target_arch = "aarch64")
+        && !target_architectures.is_empty()
+        && !target_architectures.iter().any(|arch| arch == "arm64")
+        && target_architectures.iter().any(|arch| arch == "x86_64")
+        && !rosetta_available
+    {
+        return Err(
+            "Intel (x86_64) execution requires Rosetta 2 on Apple Silicon. Install Rosetta 2 with: softwareupdate --install-rosetta"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod directory_policy_tests {
     use super::*;
@@ -842,5 +871,18 @@ mod directory_policy_tests {
         );
         assert!(content.stdout.is_empty());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn intel_only_target_requires_rosetta_on_apple_silicon() {
+        let intel = vec!["x86_64".to_owned()];
+        let universal = vec!["arm64".to_owned(), "x86_64".to_owned()];
+        if cfg!(target_arch = "aarch64") {
+            let error = require_rosetta_if_needed(&intel, false).unwrap_err();
+            assert!(error.contains("Rosetta 2"));
+        }
+        assert!(require_rosetta_if_needed(&intel, true).is_ok());
+        assert!(require_rosetta_if_needed(&universal, false).is_ok());
+        assert!(require_rosetta_if_needed(&[], false).is_ok());
     }
 }

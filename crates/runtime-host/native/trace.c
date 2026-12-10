@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <dlfcn.h>
 #include <IOKit/hidsystem/IOHIDUserDevice.h>
+#include "launch_guard.h"
 
 // Passive diagnostic in our own runtime only. Preserve the original call,
 // return value and errno; do not grant permissions or synthesize a device.
@@ -38,10 +39,15 @@ static IOHIDUserDeviceRef trace_hid_create(CFAllocatorRef allocator, CFDictionar
 
 static int trace_spawn(pid_t *pid,const char *path,const posix_spawn_file_actions_t *actions,const posix_spawnattr_t *attributes,char *const argv[],char *const env[]) {
     fprintf(stderr,"SKINOS_TRACE posix_spawn path=%s\n",path);fflush(stderr);
+    int handled_result = 0;
+    if (!skinos_in_native_launch() && skinos_posix_launch(pid,path,argv,env,&handled_result)) {
+        fprintf(stderr,"SKINOS_TRACE posix_spawn result=%d\n",handled_result);fflush(stderr);
+        return handled_result;
+    }
     // Keep our adapter in product helper processes, not the launched game.
     char **filtered = NULL;
     char *const *child_env = env;
-    if (strcmp(path,"/bin/sh")==0 && env) {
+    if (!skinos_in_native_launch() && path && strcmp(path,"/bin/sh")==0 && env) {
         size_t count=0;while(env[count])count++;
         filtered=calloc(count+1,sizeof(char *));
         if (!filtered) return ENOMEM;
