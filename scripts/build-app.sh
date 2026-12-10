@@ -234,6 +234,10 @@ cat > "$SKINOS_OUTPUT/Contents/Info.plist" <<'PLIST'
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSMicrophoneUsageDescription</key><string>Games launched by SkinOS may request access to your microphone.</string>
+  <key>NSCameraUsageDescription</key><string>Games launched by SkinOS may request access to your camera.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Games launched by SkinOS may communicate with devices on your local network.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Games launched by SkinOS may use Bluetooth controllers and audio devices.</string>
 </dict></plist>
 PLIST
 

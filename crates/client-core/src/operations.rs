@@ -267,10 +267,34 @@ impl crate::download_queue::DownloadExecutor for MvpDownloader {
 
 type RuntimeRegistry =
     Arc<std::sync::Mutex<std::collections::HashMap<u32, mpsc::UnboundedSender<RuntimeControl>>>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloudConflictChoice {
+    Cloud,
+    Local,
+    Cancel,
+}
+impl CloudConflictChoice {
+    fn parse(value: &str) -> Result<Self> {
+        match value {
+            "cloud" => Ok(Self::Cloud),
+            "local" => Ok(Self::Local),
+            "cancel" => Ok(Self::Cancel),
+            _ => bail!("Unsupported Steam Cloud conflict choice"),
+        }
+    }
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Cloud => "cloud",
+            Self::Local => "local",
+            Self::Cancel => "cancel",
+        }
+    }
+}
 #[derive(Clone, Copy)]
 enum RuntimeControl {
     Stop,
     Presence(u32),
+    ResolveCloudConflict(CloudConflictChoice),
 }
 struct RuntimeSession {
     events: mpsc::UnboundedSender<Event>,
@@ -288,16 +312,36 @@ impl Drop for RuntimeRegistration {
     }
 }
 
-fn enqueue_stop(controls: &RuntimeRegistry, appid: u32) -> Result<()> {
+fn enqueue_control(controls: &RuntimeRegistry, appid: u32, control: RuntimeControl) -> Result<()> {
     let channel = controls
         .lock()
         .map_err(|_| anyhow::anyhow!("Runtime control unavailable"))?
         .get(&appid)
         .cloned()
-        .context("Эта игра уже завершилась")?;
+        .context("This game has already exited")?;
     channel
-        .send(RuntimeControl::Stop)
-        .context("Движок игры уже завершился")
+        .send(control)
+        .context("Game runtime has already exited")
+}
+
+fn enqueue_stop(controls: &RuntimeRegistry, appid: u32) -> Result<()> {
+    enqueue_control(controls, appid, RuntimeControl::Stop)
+}
+
+fn enqueue_cloud_conflict_resolution(
+    controls: &RuntimeRegistry,
+    appid: u32,
+    choice: CloudConflictChoice,
+) -> Result<()> {
+    enqueue_control(
+        controls,
+        appid,
+        RuntimeControl::ResolveCloudConflict(choice),
+    )
+}
+
+fn steam_cloud_enabled(global_enabled: bool, game_enabled: bool, input_diagnostic: bool) -> bool {
+    global_enabled && game_enabled && !input_diagnostic
 }
 
 struct AppOperation {
@@ -678,6 +722,21 @@ impl OperationAdapter for MvpOperations {
                 ));
                 return Ok(());
             }
+            if request.command == "resolve_cloud_conflict" {
+                let raw = request
+                    .payload
+                    .get("choice")
+                    .and_then(|v| v.as_str())
+                    .context("Missing Steam Cloud conflict choice")?;
+                let choice = CloudConflictChoice::parse(raw)?;
+                enqueue_cloud_conflict_resolution(&controls, appid, choice)?;
+                let _ = events.send(Event::new(
+                    Some(&request.id),
+                    "cloud_conflict_resolved",
+                    json!({"appid":appid,"choice":choice.as_str()}),
+                ));
+                return Ok(());
+            }
             {
                 let mut active = apps
                     .lock()
@@ -858,13 +917,13 @@ async fn launch(
         None => destination.canonicalize()?,
     };
     let arguments = launch_arguments(entry, options, windows)?;
+    let config = settings::load()?;
     let compatibility = if windows {
-        let config = settings::load()?;
         let prepare = skinos_compat::PrepareRequest {
             home: PathBuf::from(std::env::var_os("HOME").context("User home unavailable")?),
             data_dir: session::data_dir()?,
-            steamapps_dir: config.steamapps_dir,
-            crossover_path: config.crossover_path,
+            steamapps_dir: config.steamapps_dir.clone(),
+            crossover_path: config.crossover_path.clone(),
             appid: game.appid,
             install_dir: destination.clone(),
             executable: executable.clone(),
@@ -884,6 +943,7 @@ async fn launch(
     while let Ok(control) = control_rx.try_recv() {
         match control {
             RuntimeControl::Presence(state) => initial_persona = state,
+            RuntimeControl::ResolveCloudConflict(_) => {}
             RuntimeControl::Stop => {
                 let _ = events.send(Event::new(
                     Some(&request.id),
@@ -938,6 +998,11 @@ async fn launch(
     // A requested diagnostic temporarily enables the same input path without
     // changing the user's saved per-game preference.
     launch["steam_input"] = json!(windows && (options.steam_input || input_diagnostic));
+    launch["steam_cloud"] = json!(steam_cloud_enabled(
+        config.steam_cloud,
+        options.steam_cloud,
+        input_diagnostic
+    ));
     let mut bytes = serde_json::to_vec(&launch)?;
     if let serde_json::Value::String(mut secret) = launch["refresh_token"].take() {
         secret.zeroize();
@@ -960,6 +1025,7 @@ async fn launch(
     }
     let mut lines = BufReader::new(output).lines();
     let mut seen_running = false;
+    let mut cancelled_before_launch = false;
     let mut seen_input_diagnostic = false;
     let mut host_error = false;
     let mut failure_message = None;
@@ -968,9 +1034,13 @@ async fn launch(
             line=lines.next_line()=>line?,
             control=control_rx.recv()=>{
                 if let Some(control)=control {
+                    if matches!(control, RuntimeControl::Stop | RuntimeControl::ResolveCloudConflict(CloudConflictChoice::Cancel)) && !seen_running {
+                        cancelled_before_launch = true;
+                    }
                     let value=match control {
                         RuntimeControl::Stop=>json!({"command":"stop","appid":game.appid}),
                         RuntimeControl::Presence(state)=>json!({"command":"set_presence","appid":game.appid,"state":state}),
+                        RuntimeControl::ResolveCloudConflict(choice)=>json!({"command":"resolve_cloud_conflict","appid":game.appid,"choice":choice.as_str()}),
                     };
                     let mut bytes=serde_json::to_vec(&value)?;bytes.push(b'\n');
                     input.write_all(&bytes).await.context("Game control pipe closed")?;
@@ -1014,6 +1084,13 @@ async fn launch(
                 } else {
                     kind
                 };
+                let _ = events.send(Event::new(Some(&request.id), kind, payload));
+            }
+            "cloud_conflict" => {
+                ensure!(
+                    payload.get("appid").and_then(|v| v.as_u64()) == Some(game.appid as u64),
+                    "Steam Cloud conflict belongs to another game"
+                );
                 let _ = events.send(Event::new(Some(&request.id), kind, payload));
             }
             "steam_input_diagnostics" if input_diagnostic => {
@@ -1069,7 +1146,7 @@ async fn launch(
         if input_diagnostic {
             seen_input_diagnostic
         } else {
-            seen_running
+            seen_running || cancelled_before_launch
         },
         "Игровой движок завершился до подтверждения запуска. Откройте журнал запуска"
     );
@@ -1094,6 +1171,38 @@ mod tests {
         assert!(matches!(receiver.try_recv().unwrap(), RuntimeControl::Stop));
         drop(receiver);
         assert!(enqueue_stop(&registry, 42).is_err());
+    }
+    #[test]
+    fn cloud_conflict_choice_and_enabled_flags_enforce_policy() {
+        assert_eq!(
+            CloudConflictChoice::parse("cloud").unwrap(),
+            CloudConflictChoice::Cloud
+        );
+        assert_eq!(
+            CloudConflictChoice::parse("local").unwrap(),
+            CloudConflictChoice::Local
+        );
+        assert_eq!(
+            CloudConflictChoice::parse("cancel").unwrap(),
+            CloudConflictChoice::Cancel
+        );
+        assert!(CloudConflictChoice::parse("other").is_err());
+        assert!(steam_cloud_enabled(true, true, false));
+        assert!(!steam_cloud_enabled(false, true, false));
+        assert!(!steam_cloud_enabled(true, false, false));
+        assert!(!steam_cloud_enabled(true, true, true));
+
+        let registry: RuntimeRegistry = Arc::default();
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        registry.lock().unwrap().insert(42, sender);
+        assert!(
+            enqueue_cloud_conflict_resolution(&registry, 43, CloudConflictChoice::Cloud).is_err()
+        );
+        enqueue_cloud_conflict_resolution(&registry, 42, CloudConflictChoice::Local).unwrap();
+        assert!(matches!(
+            receiver.try_recv().unwrap(),
+            RuntimeControl::ResolveCloudConflict(CloudConflictChoice::Local)
+        ));
     }
     fn entry(exe: &str, os: &str) -> crate::model::LaunchEntry {
         crate::model::LaunchEntry {

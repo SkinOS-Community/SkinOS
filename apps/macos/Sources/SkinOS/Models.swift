@@ -148,6 +148,7 @@ struct ClientSettings: Equatable {
         .appendingPathComponent("Library/Application Support/Steam/steamapps").path
     var crossoverPath = ""
     var downloadRegionID: UInt32?
+    var steamCloud = true
 
     init() {}
     init(json: [String: Any]) {
@@ -155,10 +156,12 @@ struct ClientSettings: Equatable {
         steamappsDirectory = json["steamapps_dir"] as? String ?? steamappsDirectory
         crossoverPath = json["crossover_path"] as? String ?? ""
         downloadRegionID = DownloadRegion.parseID(json["download_region_id"])
+        steamCloud = json["steam_cloud"] as? Bool ?? true
     }
     var payload: [String: Any] {
         ["steamapps_dir": steamappsDirectory, "crossover_path": crossoverPath.isEmpty ? NSNull() : crossoverPath as Any,
-         "download_region_id": downloadRegionID.map { NSNumber(value: $0) } ?? NSNull()]
+         "download_region_id": downloadRegionID.map { NSNumber(value: $0) } ?? NSNull(),
+         "steam_cloud": steamCloud]
     }
     func hasSameRuntimeSettings(as other: ClientSettings) -> Bool {
         steamappsDirectory == other.steamappsDirectory && crossoverPath == other.crossoverPath
@@ -202,6 +205,7 @@ struct GameSettings: Equatable {
     var sync = "auto"
     var highResolution = false
     var steamInput = false
+    var steamCloud = true
     var launchArguments = ""
     var crossoverPath = ""
     init() {}
@@ -211,13 +215,31 @@ struct GameSettings: Equatable {
         sync = json["sync"] as? String ?? "auto"
         highResolution = json["high_resolution"] as? Bool ?? false
         steamInput = json["steam_input"] as? Bool ?? false
+        steamCloud = json["steam_cloud"] as? Bool ?? true
         launchArguments = json["launch_arguments"] as? String ?? ""
         crossoverPath = json["crossover_path"] as? String ?? ""
     }
     var payload: [String: Any] {
         ["compatibility": compatibility, "graphics": graphics, "sync": sync,
-         "high_resolution": highResolution, "steam_input": steamInput, "launch_arguments": launchArguments,
+         "high_resolution": highResolution, "steam_input": steamInput, "steam_cloud": steamCloud,
+         "launch_arguments": launchArguments,
          "crossover_path": crossoverPath.isEmpty ? NSNull() : crossoverPath as Any]
+    }
+}
+
+struct CloudConflict: Identifiable, Equatable {
+    let appID: Int
+    let phase: String
+    let serverTimestamp: TimeInterval
+    let localTimestamp: TimeInterval
+    var id: Int { appID }
+
+    init?(json: [String: Any]) {
+        guard let appID = json["appid"] as? Int else { return nil }
+        self.appID = appID
+        self.phase = json["phase"] as? String ?? "pre_launch"
+        self.serverTimestamp = (json["server_timestamp"] as? NSNumber)?.doubleValue ?? 0
+        self.localTimestamp = (json["local_timestamp"] as? NSNumber)?.doubleValue ?? 0
     }
 }
 

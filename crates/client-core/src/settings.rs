@@ -7,12 +7,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Settings {
     pub steamapps_dir: PathBuf,
     pub crossover_path: Option<PathBuf>,
     #[serde(default)]
     pub download_region_id: Option<u32>,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub steam_cloud: bool,
 }
 
 pub fn load() -> Result<Settings> {
@@ -27,6 +37,7 @@ pub fn load() -> Result<Settings> {
             .join("Library/Application Support/Steam/steamapps"),
             crossover_path: None,
             download_region_id: None,
+            steam_cloud: true,
         })
     }
 }
@@ -121,6 +132,7 @@ mod tests {
                     steamapps_dir: PathBuf::from(root),
                     crossover_path: None,
                     download_region_id: None,
+                    steam_cloud: true,
                 }
                 .validate()
                 .is_err()
@@ -131,6 +143,7 @@ mod tests {
                 steamapps_dir: PathBuf::from("/tmp/library/steamapps"),
                 crossover_path: None,
                 download_region_id: None,
+                steam_cloud: true,
             }
             .validate()
             .is_ok()
@@ -140,6 +153,7 @@ mod tests {
                 steamapps_dir: PathBuf::from("/tmp/steamapps"),
                 crossover_path: Some(PathBuf::from("/Applications")),
                 download_region_id: None,
+                steam_cloud: true,
             }
             .validate()
             .is_err()
@@ -154,6 +168,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(settings.download_region_id, None);
+        assert!(settings.steam_cloud);
         settings.validate().unwrap();
     }
 
@@ -161,16 +176,18 @@ mod tests {
     fn selected_and_automatic_download_regions_roundtrip_to_disk() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("settings.json");
-        for download_region_id in [Some(165), None] {
+        for (download_region_id, steam_cloud) in [(Some(165), true), (None, false)] {
             let settings = Settings {
                 steamapps_dir: temp.path().join("steamapps"),
                 crossover_path: None,
                 download_region_id,
+                steam_cloud,
             };
             settings.validate().unwrap();
             write_json(&path, &settings).unwrap();
             let loaded: Settings = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
             assert_eq!(loaded.download_region_id, download_region_id);
+            assert_eq!(loaded.steam_cloud, steam_cloud);
             assert_eq!(loaded.steamapps_dir, settings.steamapps_dir);
             assert_eq!(loaded.crossover_path, settings.crossover_path);
         }
@@ -185,6 +202,7 @@ mod tests {
                 steamapps_dir: steamapps_dir.clone(),
                 crossover_path: None,
                 download_region_id,
+                steam_cloud: true,
             };
             // Invalid settings fail before save resolves the user's data dir.
             assert!(save(&settings).is_err());

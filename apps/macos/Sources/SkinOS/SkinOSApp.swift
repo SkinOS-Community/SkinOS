@@ -140,6 +140,9 @@ struct RootView: View {
         .sheet(item: $model.installationRequest) { request in
             InstallPlatformView(model: model, request: request)
         }
+        .sheet(item: $model.activeCloudConflict) { conflict in
+            CloudConflictSheet(model: model, conflict: conflict)
+        }
     }
 }
 
