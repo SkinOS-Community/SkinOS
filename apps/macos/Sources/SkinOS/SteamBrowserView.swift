@@ -77,7 +77,7 @@ final class SteamBrowserController: NSObject, ObservableObject, WKNavigationDele
             if action.navigationType == .linkActivated, ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
                 NSWorkspace.shared.open(url)
             } else if url.scheme?.lowercased() == "steam" {
-                error = "Эта ссылка открывает Steam. Игры можно запускать из библиотеки SkinOS."
+                error = "This link opens Steam. You can launch games from your SkinOS library."
             }
         }
     }
@@ -86,7 +86,7 @@ final class SteamBrowserController: NSObject, ObservableObject, WKNavigationDele
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { show(error) }
     private func show(_ error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }
-        self.error = "Не удалось загрузить страницу. Проверьте подключение и повторите попытку."
+        self.error = "Failed to load the page. Check your connection and try again."
     }
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
         let alert = NSAlert(); alert.messageText = "Steam"; alert.informativeText = message; alert.addButton(withTitle: "OK")
@@ -94,7 +94,7 @@ final class SteamBrowserController: NSObject, ObservableObject, WKNavigationDele
     }
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
         let alert = NSAlert(); alert.messageText = "Steam"; alert.informativeText = message
-        alert.addButton(withTitle: "Подтвердить"); alert.addButton(withTitle: "Отмена")
+        alert.addButton(withTitle: "Confirm"); alert.addButton(withTitle: "Cancel")
         if let window = webView.window { alert.beginSheetModal(for: window) { completionHandler($0 == .alertFirstButtonReturn) } } else { completionHandler(false) }
     }
 }
@@ -118,9 +118,9 @@ struct SteamBrowserView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 15) {
-                Button(action: browser.back) { Image(systemName: "chevron.left") }.disabled(!browser.canGoBack).help("Назад")
-                Button(action: browser.forward) { Image(systemName: "chevron.right") }.disabled(!browser.canGoForward).help("Вперёд")
-                Button(action: browser.reload) { Image(systemName: "arrow.clockwise") }.disabled(!sessionReady).help("Обновить страницу")
+                Button(action: browser.back) { Image(systemName: "chevron.left") }.disabled(!browser.canGoBack).help("Back")
+                Button(action: browser.forward) { Image(systemName: "chevron.right") }.disabled(!browser.canGoForward).help("Forward")
+                Button(action: browser.reload) { Image(systemName: "arrow.clockwise") }.disabled(!sessionReady).help("Reload page")
                 HStack(spacing: 7) {
                     Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.accent)
                     Text(browser.address.isEmpty ? (url.host ?? "Steam") : browser.address)
@@ -130,10 +130,10 @@ struct SteamBrowserView: View {
                 if target == "store" {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-                        TextField("Поиск в магазине", text: $search).textFieldStyle(.plain).onSubmit(searchStore)
+                        TextField("Search store", text: $search).textFieldStyle(.plain).onSubmit(searchStore)
                     }.font(.system(size: 11)).padding(9).frame(width: 210).background(Theme.elevated, in: RoundedRectangle(cornerRadius: 7))
                 } else {
-                    Button("Мой профиль") { model.showProfile() }
+                    Button("My Profile") { model.showProfile() }
                 }
                 if browser.loading { ProgressView().controlSize(.small) }
             }.buttonStyle(.plain).padding(.horizontal, 24).frame(height: 59).background(Theme.surface)
@@ -141,7 +141,7 @@ struct SteamBrowserView: View {
                 HStack {
                     Text(error).font(.system(size: 11)).foregroundStyle(.orange)
                     Spacer()
-                    Button("Повторить") { browser.error = nil; model.loadWebSession(target: target, force: true) }
+                    Button("Retry") { browser.error = nil; model.loadWebSession(target: target, force: true) }
                 }.padding(14).background(Color.orange.opacity(0.06))
             }
             if model.account == nil {
@@ -152,9 +152,9 @@ struct SteamBrowserView: View {
                 VStack(spacing: 16) {
                     if model.webSessionLoading { ProgressView() }
                     Image(systemName: target == "store" ? "bag" : "person.crop.rectangle").font(.system(size: 32)).foregroundStyle(Theme.muted)
-                    Text(model.webSessionLoading ? "Подключаем \(target == "store" ? "магазин" : "профиль") Steam…" : "Веб-сессия Steam")
+                    Text(model.webSessionLoading ? "Connecting Steam \(target == "store" ? "Store" : "Profile")…" : "Steam Web Session")
                         .font(.system(size: 17, weight: .semibold))
-                    Text("\(model.account?.displayName ?? "") · защищённое подключение")
+                    Text("\(model.account?.displayName ?? "") · secure connection")
                         .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }

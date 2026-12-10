@@ -148,7 +148,7 @@ struct NotificationTests {
         model.notifications.preferences.previews = false
         model.notifications.preferences.sound = false
         model.receive(push("hidden"))
-        #expect(deliveries.notices.first?.body == "Новое сообщение Steam")
+        #expect(deliveries.notices.first?.body == "New Steam message")
         #expect(deliveries.sounds == [false])
         model.notifications.preferences.steam = false
         model.receive(push("friend", category: "friend_request"))

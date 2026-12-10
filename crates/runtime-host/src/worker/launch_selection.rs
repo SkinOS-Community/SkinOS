@@ -18,14 +18,14 @@ pub(super) fn select(
             .any(|value| *value as u32 == requested)
             .then_some(requested)
             .ok_or_else(|| {
-                "Выбранный вариант запуска изменился. Обновите библиотеку и повторите запуск".into()
+                "The selected launch option has changed. Refresh your library and try launching again".into()
             });
     }
     match available {
         [only] => Ok(*only as u32),
         [] => Err("No launch options available".into()),
         _ => Err(
-            "В сохранённых данных нет ID варианта запуска. Обновите библиотеку перед запуском"
+            "Launch option ID is missing from cached metadata. Refresh your library before launching"
                 .into(),
         ),
     }

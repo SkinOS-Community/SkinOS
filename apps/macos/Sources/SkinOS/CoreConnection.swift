@@ -80,7 +80,7 @@ final class CoreConnection {
         ].compactMap { $0 }
         guard let executable = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
             throw NSError(domain: "SkinOS", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                "Не найден модуль SkinOS Core. Соберите приложение скриптом scripts/build-app.sh."])
+                "SkinOS Core executable not found. Build the app with scripts/build-app.sh."])
         }
         return executable
     }

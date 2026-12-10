@@ -36,13 +36,13 @@ impl Settings {
         skinos_downloader::validate_download_region(self.download_region_id)?;
         ensure!(
             self.steamapps_dir.is_absolute(),
-            "Выберите абсолютный путь к steamapps"
+            "Choose an absolute path to steamapps"
         );
         ensure!(
             self.steamapps_dir
                 .file_name()
                 .is_some_and(|n| n == "steamapps"),
-            "Каталог библиотеки должен называться steamapps"
+            "Library directory must be named steamapps"
         );
         if let Some(path) = &self.crossover_path {
             validate_crossover(path)?;
@@ -57,7 +57,7 @@ fn validate_crossover(path: &Path) -> Result<()> {
             && path
                 .join("Contents/SharedSupport/CrossOver/lib/wine")
                 .is_dir(),
-        "Выберите установленное приложение CrossOver или CrossOver Preview"
+        "Select an installed CrossOver or CrossOver Preview app"
     );
     Ok(())
 }

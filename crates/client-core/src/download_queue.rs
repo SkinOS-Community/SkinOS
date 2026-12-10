@@ -303,8 +303,8 @@ impl DownloadQueueHandle {
         let (reply, received) = oneshot::channel();
         self.commands
             .send(Command::RemoveIdle { appid, reply })
-            .map_err(|_| anyhow::anyhow!("Очередь загрузок недоступна"))?;
-        received.await.context("Очередь загрузок завершила сеанс")?
+            .map_err(|_| anyhow::anyhow!("Download queue is unavailable"))?;
+        received.await.context("Download queue session ended")?
     }
 }
 pub struct DownloadQueue {
@@ -335,7 +335,7 @@ impl DownloadQueue {
     pub fn request(&self, request: Request) -> Result<()> {
         self.commands
             .send(Command::Request(request))
-            .map_err(|_| anyhow::anyhow!("Очередь загрузок недоступна"))
+            .map_err(|_| anyhow::anyhow!("Download queue is unavailable"))
     }
     pub fn update_executor(&self, executor: Arc<dyn DownloadExecutor>) {
         let _ = self.commands.send(Command::Executor(executor));
@@ -465,7 +465,7 @@ impl Actor {
                     );
                 }
                 if state == DownloadState::Paused {
-                    row.message = Some("Загрузка приостановлена после завершения сеанса".into());
+                    row.message = Some("Download paused after session ended".into());
                 }
                 actor.items.push(row);
             }
@@ -537,7 +537,7 @@ impl Actor {
             let _ = self.events.send(Event::error(
                 None,
                 "download_queue_save_failed",
-                &format!("Не удалось сохранить очередь: {error}"),
+                &format!("Failed to save download queue: {error}"),
                 true,
             ));
         }
@@ -546,11 +546,11 @@ impl Actor {
         ensure!(appid > 0, "Invalid AppID");
         ensure!(
             !self.cleanups.contains_key(&appid),
-            "Дождитесь очистки временных файлов этой игры"
+            "Wait for temporary file cleanup for this game to finish"
         );
         ensure!(
             !self.active.contains_key(&appid),
-            "Дождитесь завершения или остановки загрузки этой игры"
+            "Wait for this game's download to finish or stop"
         );
         let Some(index) = self.items.iter().position(|row| row.appid == appid) else {
             return Ok(());
@@ -592,7 +592,7 @@ impl Actor {
             let limit = request.payload["limit"]
                 .as_u64()
                 .filter(|v| (1..=4).contains(v))
-                .context("Число одновременных загрузок должно быть от 1 до 4")?;
+                .context("Concurrent downloads must be between 1 and 4")?;
             self.max_concurrent = limit as usize;
             self.persist()?;
             self.snapshot(Some(&request.id));
@@ -607,7 +607,7 @@ impl Actor {
         // Other apps (including their pause/cancel controls) remain independent.
         ensure!(
             !self.cleanups.contains_key(&appid),
-            "Дождитесь очистки временных файлов этой игры"
+            "Wait for temporary file cleanup for this game to finish"
         );
         let position = self.items.iter().position(|row| row.appid == appid);
         if let Some(index) = position
@@ -615,12 +615,12 @@ impl Actor {
         {
             ensure!(
                 request.command == "remove_download" && !self.pending_removals.contains_key(&appid),
-                "Дождитесь удаления записи из очереди"
+                "Wait for the queue entry to be removed"
             );
         }
         match request.command.as_str() {
             "remove_download" => {
-                let index = position.context("Игра отсутствует в очереди")?;
+                let index = position.context("Game is not in the download queue")?;
                 if let Some(control) = self.active.get(&appid).map(|active| active.control.clone())
                 {
                     // Persist the intent before accepting an irreversible
@@ -631,12 +631,12 @@ impl Actor {
                     if control.cancel() {
                         self.items[index].state = DownloadState::Cancelling;
                         self.items[index].message =
-                            Some("Остановка загрузки перед удалением записи".into());
+                            Some("Stopping download before removing entry".into());
                     } else {
                         // The atomic commit already owns its gate. Drain it;
                         // removing the queue entry never deletes installed files.
                         self.items[index].message =
-                            Some("Удаление записи после завершения установки".into());
+                            Some("Removing entry after installation finishes".into());
                     }
                     self.items[index].bytes_per_second = 0.0;
                     self.items[index].eta_seconds = None;
@@ -653,7 +653,7 @@ impl Actor {
                 if let Some(index) = position {
                     ensure!(
                         !self.items[index].state.unfinished(),
-                        "Эта игра уже находится в очереди загрузок"
+                        "This game is already in the download queue"
                     );
                 }
                 let mut row = DownloadItem::new(
@@ -667,7 +667,7 @@ impl Actor {
                     .get("platform")
                     .map(|value| {
                         serde_json::from_value(value.clone())
-                            .context("Версия игры должна быть macos или windows")
+                            .context("Game version must be macos or windows")
                     })
                     .transpose()?;
                 row.platform = Some(self.executor.validate(&row.job(&self.steamid))?);
@@ -683,14 +683,14 @@ impl Actor {
                 ));
             }
             "pause_download" | "cancel_download" => {
-                let index = position.context("Игра отсутствует в очереди")?;
+                let index = position.context("Game is not in the download queue")?;
                 let cancel = request.command == "cancel_download";
                 if let Some(active) = self.active.get(&appid) {
                     if matches!(
                         self.items[index].state,
                         DownloadState::Pausing | DownloadState::Cancelling
                     ) {
-                        bail!("Дождитесь завершения текущего изменения загрузки");
+                        bail!("Wait for the current download state change to finish");
                     }
                     let accepted = if cancel {
                         active.control.cancel()
@@ -699,7 +699,7 @@ impl Actor {
                     };
                     ensure!(
                         accepted,
-                        "Игра уже завершает установку; дождитесь окончания записи"
+                        "Game is already finishing installation; wait for disk write to complete"
                     );
                     self.items[index].state = if cancel {
                         DownloadState::Cancelling
@@ -708,7 +708,10 @@ impl Actor {
                     };
                 } else {
                     let state = self.items[index].state;
-                    ensure!(state != DownloadState::Completed, "Загрузка уже завершена");
+                    ensure!(
+                        state != DownloadState::Completed,
+                        "Download is already complete"
+                    );
                     self.items[index].state = if cancel {
                         DownloadState::Cancelled
                     } else {
@@ -721,13 +724,13 @@ impl Actor {
                 self.save_or_report();
             }
             "resume_download" => {
-                let index = position.context("Игра отсутствует в очереди")?;
+                let index = position.context("Game is not in the download queue")?;
                 ensure!(
                     matches!(
                         self.items[index].state,
                         DownloadState::Paused | DownloadState::Cancelled | DownloadState::Failed
                     ),
-                    "Эта загрузка уже выполняется или ожидает запуска"
+                    "This download is already running or waiting to start"
                 );
                 self.items[index].platform = Some(
                     self.executor
@@ -735,15 +738,15 @@ impl Actor {
                 );
                 self.items[index].state = DownloadState::Queued;
                 self.items[index].error = None;
-                self.items[index].message = Some("Ожидание запуска".into());
+                self.items[index].message = Some("Waiting to start".into());
                 self.items[index].request_id = Some(request.id.clone());
                 self.persist()?;
             }
             "move_download" => {
-                let index = position.context("Игра отсутствует в очереди")?;
+                let index = position.context("Game is not in the download queue")?;
                 ensure!(
                     self.items[index].state == DownloadState::Queued,
-                    "Менять порядок можно только для ожидающих загрузок"
+                    "Only queued downloads can be reordered"
                 );
                 let target = request.payload["position"]
                     .as_u64()
@@ -817,7 +820,7 @@ impl Actor {
             self.items[index].attempt_base = self.items[index].downloaded_bytes;
             self.items[index].attempt_wire_seen = 0;
             self.items[index].error = None;
-            self.items[index].message = Some("Подготовка загрузки".into());
+            self.items[index].message = Some("Preparing download".into());
             self.save_or_report();
             self.snapshot(None);
         }
@@ -838,7 +841,7 @@ impl Actor {
                 row.state = DownloadState::Pausing;
                 row.bytes_per_second = 0.0;
                 row.eta_seconds = None;
-                row.message = Some("Ожидаем подключения к Steam".into());
+                row.message = Some("Waiting for Steam connection".into());
             }
         }
         self.save_or_report();
@@ -856,7 +859,7 @@ impl Actor {
                 if matches!(row.state, DownloadState::Paused | DownloadState::Failed) {
                     row.state = DownloadState::Queued;
                     row.error = None;
-                    row.message = Some("Подключение восстановлено".into());
+                    row.message = Some("Connection restored".into());
                 }
             }
         }
@@ -864,20 +867,20 @@ impl Actor {
     fn cleanup_completed(&mut self, appid: u32, request_id: Option<&str>) -> Result<()> {
         ensure!(
             !self.active.contains_key(&appid),
-            "Загрузка ещё выполняется"
+            "Download is still running"
         );
         ensure!(
             !self.cleanups.contains_key(&appid),
-            "Очистка временных файлов этой игры уже выполняется"
+            "Temporary file cleanup for this game is already running"
         );
         let row = self
             .items
             .iter()
             .find(|row| row.appid == appid)
-            .context("Игра отсутствует в очереди")?;
+            .context("Game is not in the download queue")?;
         ensure!(
             row.state == DownloadState::Completed,
-            "Очистка доступна только после успешной установки"
+            "Cleanup is only available after a successful installation"
         );
         // A failed save must never turn a transient in-memory success into
         // permission to delete resumable on-disk state.
@@ -1052,19 +1055,16 @@ impl Actor {
                     Ok(()) => {
                         row.state = DownloadState::Completed;
                         row.progress = Some(1.0);
-                        row.message = Some("Установлено".into());
+                        row.message = Some("Installed".into());
                     }
                     Err(error) => match error.downcast_ref::<InstallInterrupted>() {
                         Some(InstallInterrupted::Paused) => {
                             row.state = DownloadState::Paused;
-                            row.message = Some("Приостановлено".into());
+                            row.message = Some("Paused".into());
                         }
                         Some(InstallInterrupted::Cancelled) => {
                             row.state = DownloadState::Cancelled;
-                            row.message = Some(
-                                "Отменено; загруженные данные сохранены для повторной попытки"
-                                    .into(),
-                            );
+                            row.message = Some("Cancelled; downloaded data saved for retry".into());
                         }
                         None => {
                             row.state = DownloadState::Failed;
@@ -1078,7 +1078,7 @@ impl Actor {
                 {
                     row.state = DownloadState::Paused;
                     row.error = None;
-                    row.message = Some("Ожидаем подключения к Steam".into());
+                    row.message = Some("Waiting for Steam connection".into());
                 }
                 let request_id = row.request_id.clone();
                 let failed = row.error.clone();
@@ -1098,7 +1098,7 @@ impl Actor {
                                 Some(removal_id),
                                 "download_queue_save_failed",
                                 &format!(
-                                    "Загрузка остановлена, но запись пока не удалена: {error}"
+                                    "Download stopped, but the entry could not be removed yet: {error}"
                                 ),
                                 true,
                             ));

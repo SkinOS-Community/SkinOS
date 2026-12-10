@@ -28,8 +28,8 @@ struct DownloadRegion: Identifiable, Equatable {
     }
 
     static func selectionLabel(_ id: UInt32?, regions: [DownloadRegion]) -> String {
-        guard let id else { return "Автоматически" }
-        return regions.first(where: { $0.id == id })?.name ?? "Сохранённый регион №\(id)"
+        guard let id else { return "Automatic" }
+        return regions.first(where: { $0.id == id })?.name ?? "Saved region #\(id)"
     }
 
     static func matching(_ regions: [DownloadRegion], query: String) -> [DownloadRegion] {

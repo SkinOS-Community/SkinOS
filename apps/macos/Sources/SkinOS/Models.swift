@@ -45,8 +45,8 @@ struct SteamGame: Identifiable, Equatable {
 
     var isInstalled: Bool { !(installedDirectory ?? "").isEmpty }
     var playtime: String {
-        guard playtimeMinutes > 0 else { return "Ещё не играли" }
-        return String(format: "%.1f ч в игре", Double(playtimeMinutes) / 60)
+        guard playtimeMinutes > 0 else { return "Never played" }
+        return String(format: "%.1f hrs on record", Double(playtimeMinutes) / 60)
     }
 }
 
@@ -98,41 +98,41 @@ struct GameDownload: Identifiable {
     }
     var byteDescription: String {
         if isDiskPhase {
-            if installTotalBytes > 0 { return "\(phase == "verifying" ? "Проверено" : "Обработано") \(Self.bytes(processedBytes)) из \(Self.bytes(installTotalBytes))" }
-            return "Проверяем данные на диске…"
+            if installTotalBytes > 0 { return "\(phase == "verifying" ? "Verified" : "Processed") \(Self.bytes(processedBytes)) of \(Self.bytes(installTotalBytes))" }
+            return "Verifying files on disk…"
         }
         if totalBytes > 0 {
-            return "\(isWaitingOrTerminal ? "Скачано: " : "")\(Self.bytes(downloadedBytes)) из \(Self.bytes(totalBytes))"
+            return "\(isWaitingOrTerminal ? "Downloaded: " : "")\(Self.bytes(downloadedBytes)) of \(Self.bytes(totalBytes))"
         }
-        if isWaitingOrTerminal, installTotalBytes > 0 { return "Обработано: \(Self.bytes(processedBytes)) из \(Self.bytes(installTotalBytes))" }
-        if installTotalBytes > 0 { return "Размер установки: \(Self.bytes(installTotalBytes))" }
-        return phase == "queued" ? "Размер будет определён при подготовке" : "Определяем размер загрузки…"
+        if isWaitingOrTerminal, installTotalBytes > 0 { return "Processed: \(Self.bytes(processedBytes)) of \(Self.bytes(installTotalBytes))" }
+        if installTotalBytes > 0 { return "Install size: \(Self.bytes(installTotalBytes))" }
+        return phase == "queued" ? "Size will be calculated when preparing" : "Calculating download size…"
     }
     var speedDescription: String {
-        guard bytesPerSecond > 0, bytesPerSecond.isFinite else { return "Скорость пока неизвестна" }
-        return "\(Self.bytes(Int64(min(bytesPerSecond, Double(Int64.max - 1024)))))/с"
+        guard bytesPerSecond > 0, bytesPerSecond.isFinite else { return "Speed unknown" }
+        return "\(Self.bytes(Int64(min(bytesPerSecond, Double(Int64.max - 1024)))))/s"
     }
     var etaDescription: String {
-        guard let seconds = etaSeconds, seconds >= 0 else { return "Рассчитываем время…" }
-        if seconds < 60 { return "Осталось меньше минуты" }
-        if seconds < 3_600 { return "Осталось ~\((seconds + 59) / 60) мин" }
+        guard let seconds = etaSeconds, seconds >= 0 else { return "Estimating time…" }
+        if seconds < 60 { return "Less than a minute remaining" }
+        if seconds < 3_600 { return "About \((seconds + 59) / 60) min remaining" }
         let hours = seconds / 3_600
         let minutes = (seconds % 3_600) / 60
-        return minutes == 0 ? "Осталось ~\(hours) ч" : "Осталось ~\(hours) ч \(minutes) мин"
+        return minutes == 0 ? "About \(hours) hr remaining" : "About \(hours) hr \(minutes) min remaining"
     }
     var phaseDescription: String {
         switch phase.lowercased() {
-        case "queued": return "В очереди"
-        case "preparing", "metadata", "authorizing", "manifest", "manifests": return "Подготовка загрузки"
-        case "downloading", "download", "chunks": return isUpdate ? "Загрузка обновления" : "Загрузка"
-        case "verifying", "verification", "checking": return "Проверка файлов на диске"
-        case "installing", "finalizing", "committing": return "Установка"
-        case "pausing": return "Приостанавливаем…"
-        case "paused": return "Приостановлено"
-        case "cancelling": return "Отменяем…"
-        case "cancelled": return "Загрузка отменена"
-        case "failed": return "Ошибка загрузки"
-        case "complete", "completed", "done": return "Готово"
+        case "queued": return "Queued"
+        case "preparing", "metadata", "authorizing", "manifest", "manifests": return "Preparing download"
+        case "downloading", "download", "chunks": return isUpdate ? "Downloading update" : "Downloading"
+        case "verifying", "verification", "checking": return "Verifying files on disk"
+        case "installing", "finalizing", "committing": return "Installing"
+        case "pausing": return "Pausing…"
+        case "paused": return "Paused"
+        case "cancelling": return "Cancelling…"
+        case "cancelled": return "Download cancelled"
+        case "failed": return "Download error"
+        case "complete", "completed", "done": return "Complete"
         default: return phase
         }
     }
@@ -192,7 +192,7 @@ struct NotProtonVersion: Equatable {
     }
     var label: String {
         if !version.isEmpty { return version }
-        return revision.isEmpty ? "Встроен в SkinOS" : String(revision.prefix(8))
+        return revision.isEmpty ? "Built into SkinOS" : String(revision.prefix(8))
     }
 }
 
@@ -222,14 +222,14 @@ struct GameSettings: Equatable {
 }
 
 enum AppSection: String, CaseIterable, Identifiable {
-    case library = "Библиотека"
-    case store = "Магазин"
-    case friends = "Друзья и чат"
-    case profile = "Профиль"
-    case notifications = "Уведомления"
-    case downloads = "Загрузки"
-    case account = "Аккаунт"
-    case settings = "Настройки"
+    case library = "Library"
+    case store = "Store"
+    case friends = "Friends & Chat"
+    case profile = "Profile"
+    case notifications = "Notifications"
+    case downloads = "Downloads"
+    case account = "Account"
+    case settings = "Settings"
     var id: Self { self }
     var symbol: String {
         switch self {
@@ -246,8 +246,8 @@ enum AppSection: String, CaseIterable, Identifiable {
 }
 
 enum GameFilter: String, CaseIterable, Identifiable {
-    case all = "Все игры"
-    case mac = "Для Mac"
+    case all = "All Games"
+    case mac = "Mac"
     case windows = "Windows"
     case linux = "Linux"
     var id: Self { self }
@@ -255,14 +255,14 @@ enum GameFilter: String, CaseIterable, Identifiable {
 
 
 enum InstallFilter: String, CaseIterable, Identifiable {
-    case all = "Любая установка", installed = "Установлены", uninstalled = "Не установлены", updates = "Есть обновление"
+    case all = "Any Install Status", installed = "Installed", uninstalled = "Not Installed", updates = "Update Available"
     var id: Self { self }
 }
 enum PlayFilter: String, CaseIterable, Identifiable {
-    case all = "Любое время игры", played = "Уже играли", unplayed = "Ещё не играли", favorites = "Избранное"
+    case all = "Any Playtime", played = "Played", unplayed = "Unplayed", favorites = "Favorites"
     var id: Self { self }
 }
 enum LibrarySort: String, CaseIterable, Identifiable {
-    case name = "По названию", recent = "Недавно играли", playtime = "По времени в игре"
+    case name = "By Name", recent = "Recently Played", playtime = "By Playtime"
     var id: Self { self }
 }

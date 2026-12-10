@@ -43,10 +43,7 @@ impl Confirmations {
         plans.retain(|_, p| {
             p.created.elapsed() < PLAN_TTL && !(p.steamid == steamid && p.plan.appid == plan.appid)
         });
-        ensure!(
-            plans.len() < 64,
-            "Слишком много открытых подтверждений удаления"
-        );
+        ensure!(plans.len() < 64, "Too many open uninstall confirmations");
         plans.insert(
             token.clone(),
             Prepared {
@@ -73,14 +70,14 @@ impl Confirmations {
             .map_err(|_| anyhow::anyhow!("Uninstall plan unavailable"))?;
         let prepared = plans
             .get(token)
-            .context("Откройте подтверждение удаления заново")?;
+            .context("Reopen the uninstall confirmation")?;
         ensure!(
             prepared.steamid == steamid && prepared.plan.appid == appid,
-            "Подтверждение относится к другой игре или аккаунту"
+            "Confirmation belongs to a different game or account"
         );
         ensure!(
             prepared.created.elapsed() < PLAN_TTL && prepared.library == library,
-            "План удаления устарел. Откройте подтверждение заново"
+            "Uninstall plan has expired. Reopen the confirmation"
         );
         Ok(plans.remove(token).unwrap().plan)
     }

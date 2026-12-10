@@ -56,10 +56,10 @@ struct ClientNotice: Identifiable, Equatable {
 
     var privateBody: String {
         switch kind {
-        case .message: return "Новое сообщение Steam"
-        case .steam: return "Новое уведомление Steam"
-        case .download: return "Изменилось состояние загрузки"
-        case .game: return "Сообщение о запуске игры"
+        case .message: return "New Steam message"
+        case .steam: return "New Steam notification"
+        case .download: return "Download status changed"
+        case .game: return "Game launch update"
         case .test: return body
         }
     }
@@ -72,10 +72,10 @@ enum NotificationPermission: String {
     case unknown, allowed, denied, unavailable
     var label: String {
         switch self {
-        case .unknown: return "Нужно разрешение macOS"
-        case .allowed: return "Уведомления разрешены"
-        case .denied: return "Уведомления отключены в macOS"
-        case .unavailable: return "Недоступны в этой сборке"
+        case .unknown: return "macOS permission required"
+        case .allowed: return "Notifications allowed"
+        case .denied: return "Notifications disabled in macOS"
+        case .unavailable: return "Unavailable in this build"
         }
     }
 }
@@ -175,7 +175,7 @@ final class ClientNotifications: NSObject, ObservableObject, UNUserNotificationC
         await refreshPermission()
         if permission == .unknown {
             do { _ = try await center.requestAuthorization(options: [.alert, .sound]) }
-            catch { statusMessage = "Не удалось запросить разрешение macOS. Повторите в настройках уведомлений." }
+            catch { statusMessage = "Failed to request macOS permission. Try again in Notification Settings." }
             await refreshPermission()
         }
     }
@@ -228,7 +228,7 @@ final class ClientNotifications: NSObject, ObservableObject, UNUserNotificationC
                     center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
                     center.removeDeliveredNotifications(withIdentifiers: [request.identifier])
                 }
-            } catch { statusMessage = "macOS не смогла показать уведомление. Проверьте системные настройки SkinOS." }
+            } catch { statusMessage = "macOS could not show the notification. Check System Settings for SkinOS." }
         }
     }
 
@@ -237,13 +237,13 @@ final class ClientNotifications: NSObject, ObservableObject, UNUserNotificationC
     }
 
     func sendTest() {
-        guard let owner = activeAccount else { statusMessage = "Войдите в Steam, чтобы проверить уведомления SkinOS."; return }
+        guard let owner = activeAccount else { statusMessage = "Sign in to Steam to test SkinOS notifications."; return }
         Task {
             await requestPermissionIfNeeded()
             guard permission == .allowed, owner == activeAccount else { return }
-            post(ClientNotice(id: UUID().uuidString, owner: owner, kind: .test, title: "SkinOS · проверка уведомлений",
-                body: "Это тестовое уведомление SkinOS. Сообщения друзьям не отправлялись.", target: .settings, timestamp: Date()))
-            statusMessage = "Тестовое уведомление отправлено в macOS. Если баннера нет, проверьте режим фокусирования и настройки уведомлений."
+            post(ClientNotice(id: UUID().uuidString, owner: owner, kind: .test, title: "SkinOS · notification test",
+                body: "This is a test SkinOS notification. No messages were sent to friends.", target: .settings, timestamp: Date()))
+            statusMessage = "Test notification sent to macOS. If no banner appears, check Focus mode and Notification Settings."
         }
     }
 

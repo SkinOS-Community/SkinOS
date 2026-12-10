@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DownloadRegion {
     pub id: u32,
+    #[serde(rename(deserialize = "name_en"))]
     pub name: String,
 }
 
@@ -26,7 +27,7 @@ pub fn validate_download_region(region_id: Option<u32>) -> Result<()> {
     if let Some(id) = region_id {
         ensure!(
             id != 0 && download_regions().iter().any(|region| region.id == id),
-            "Неизвестный регион загрузки. Выберите регион из списка или автоматический выбор"
+            "Unknown download region. Select a region from the list or choose Automatic"
         );
     }
     Ok(())

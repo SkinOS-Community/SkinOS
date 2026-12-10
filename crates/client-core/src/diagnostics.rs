@@ -227,7 +227,7 @@ pub fn load_game_log(appid: u32) -> Result<Value> {
 fn load_from(root: &Path, appid: u32) -> Result<Value> {
     ensure!(appid > 0, "Invalid AppID");
     let mut text = format!(
-        "Диагностика запуска · AppID {appid}\nСекреты и токены скрыты. Показаны последние записи выбранного запуска.\n"
+        "Launch diagnostics · AppID {appid}\nSecrets and tokens are hidden. Showing recent entries for the selected launch.\n"
     );
     let mut updated = 0;
     let mut truncated = false;
@@ -240,22 +240,24 @@ fn load_from(root: &Path, appid: u32) -> Result<Value> {
     {
         updated = file.modified;
         truncated |= error["truncated"].as_bool().unwrap_or(false);
-        text.push_str("\n=== Ошибка подготовки/запуска (core) ===\n");
+        text.push_str("\n=== Preparation/Launch Error (core) ===\n");
         text.push_str(&sanitize(
-            error["message"].as_str().unwrap_or("Ошибка без описания"),
+            error["message"]
+                .as_str()
+                .unwrap_or("Error without description"),
         ));
         text.push('\n');
     }
     if let Some((name, run)) = latest_run(root, appid)? {
         log_id = name.clone();
-        text.push_str(&format!("\nЗапуск: {name}\n"));
+        text.push_str(&format!("\nLaunch: {name}\n"));
         if let Ok(Some(file)) = run.read("report.json", 256 * 1024, false) {
             updated = updated.max(file.modified);
             truncated |= file.truncated;
             if !file.truncated
                 && let Ok(report) = serde_json::from_slice::<Value>(&file.bytes)
             {
-                text.push_str("\n=== Результат runtime ===\n");
+                text.push_str("\n=== Runtime Result ===\n");
                 for key in [
                     "exit_code",
                     "termination_signal",
@@ -288,7 +290,7 @@ fn load_from(root: &Path, appid: u32) -> Result<Value> {
                     text.push_str(&format!(
                         "\n=== {name}{} ===\n",
                         if file.truncated {
-                            " · последние записи"
+                            " · latest entries"
                         } else {
                             ""
                         }
@@ -310,13 +312,13 @@ fn load_from(root: &Path, appid: u32) -> Result<Value> {
                 Ok(_) => {}
                 Err(_) => {
                     text.push_str(&format!(
-                        "\n{name}: файл недоступен или исключён проверкой пути.\n"
+                        "\n{name}: file unavailable or excluded by path check.\n"
                     ));
                 }
             }
         }
     } else {
-        text.push_str("\nПодходящий runtime-лог ещё не создан. Ошибки подготовки, если они есть, показаны выше.\n");
+        text.push_str("\nNo matching runtime log has been created yet. Any preparation errors are shown above.\n");
     }
     let (text, cut) = bounded_text(&text, MAX_TEXT);
     Ok(
@@ -415,7 +417,7 @@ fn format_event(event: &Value) -> String {
     let name = event["event"].as_str().unwrap_or("runtime");
     let result = match event["ok"].as_bool() {
         Some(true) => "OK",
-        Some(false) => "ОШИБКА",
+        Some(false) => "ERROR",
         None => "",
     };
     let detail = event
@@ -465,7 +467,7 @@ fn bounded_text(text: &str, limit: usize) -> (String, bool) {
         end -= 1;
     }
     (
-        format!("{}\n[Лог сокращён до допустимого размера]\n", &text[..end]),
+        format!("{}\n[Log truncated to fit size limit]\n", &text[..end]),
         true,
     )
 }

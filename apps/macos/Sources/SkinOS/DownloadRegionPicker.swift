@@ -22,35 +22,35 @@ struct DownloadRegionPicker: View {
             .background(Theme.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Регион загрузки")
+        .accessibilityLabel("Download region")
         .accessibilityValue(selectedLabel)
         .help(selectedLabel)
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-                    TextField("Найти страну или город", text: $search)
+                    TextField("Search country or city", text: $search)
                         .textFieldStyle(.plain).focused($searchFocused)
-                        .accessibilityLabel("Поиск региона загрузки")
+                        .accessibilityLabel("Search download regions")
                     if !search.isEmpty {
                         Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.plain).foregroundStyle(Theme.muted)
-                            .accessibilityLabel("Очистить поиск регионов")
+                            .accessibilityLabel("Clear region search")
                     }
                 }
                 .font(.system(size: 12)).padding(14)
                 Divider().overlay(Theme.divider)
-                regionRow(id: nil, name: "Автоматически", symbol: "location")
+                regionRow(id: nil, name: "Automatic", symbol: "location")
                     .padding(6)
                 Divider().overlay(Theme.divider)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         if regions.isEmpty {
-                            Text("Список регионов пока недоступен. Сохранённый выбор не изменён.")
+                            Text("Region list is not available yet. Your saved selection is unchanged.")
                                 .font(.system(size: 11)).foregroundStyle(Theme.muted)
                                 .padding(12).fixedSize(horizontal: false, vertical: true)
                         } else if matches.isEmpty {
-                            Text("Регион не найден")
+                            Text("No matching region")
                                 .font(.system(size: 12)).foregroundStyle(Theme.muted)
                                 .padding(12)
                         } else {

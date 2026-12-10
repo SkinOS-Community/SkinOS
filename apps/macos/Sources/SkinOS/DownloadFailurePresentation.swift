@@ -18,40 +18,40 @@ struct DownloadFailurePresentation: Equatable {
                      options: .regularExpression) != nil {
             cause = .accessDenied
             action = .inspectAccount
-            title = "Steam отказал в доступе к файлам игры."
-            guidance = "Проверьте, какой аккаунт выбран в SkinOS, и доступен ли ему выбранный контент. По этому ответу нельзя определить точную причину отказа."
-        } else if ["Steam request timed out", "Не удалось получить файлы игры: request timed out"].contains(raw) {
+            title = "Steam denied access to the game files."
+            guidance = "Check which account is selected in SkinOS and whether it has access to the selected content. This response does not specify the exact reason."
+        } else if ["Steam request timed out", "Failed to fetch game files: request timed out"].contains(raw) {
             cause = .timeout
             action = .retry
-            title = "Сервер Steam не ответил вовремя."
-            guidance = "Проверьте подключение к интернету и повторите загрузку."
-        } else if ["Не удалось получить файлы игры: connection failed",
-                   "Не удалось получить файлы игры: content transfer interrupted",
-                   "Не удалось получить файлы игры: content server unavailable",
+            title = "Steam server did not respond in time."
+            guidance = "Check your internet connection and retry the download."
+        } else if ["Failed to fetch game files: connection failed",
+                   "Failed to fetch game files: content transfer interrupted",
+                   "Failed to fetch game files: content server unavailable",
                    "Steam returned no usable HTTPS content servers"].contains(raw) {
             cause = .connection
             action = .retry
-            title = "Не удалось получить файлы с сервера загрузки."
-            guidance = "Проверьте подключение к интернету и повторите загрузку. Регион загрузки можно изменить в настройках."
-        } else if raw.range(of: #"^Недостаточно места: нужно дополнительно [0-9]+ МБ, доступно [0-9]+ МБ$"#,
+            title = "Could not fetch files from the download server."
+            guidance = "Check your internet connection and retry the download. You can change the download region in Settings."
+        } else if raw.range(of: #"^Insufficient space: need [0-9]+ MB more, [0-9]+ MB available$"#,
                             options: .regularExpression) != nil {
             cause = .diskSpace
             action = .freeSpace
-            title = "Для установки не хватает места на диске."
-            guidance = "Освободите место на диске выбранной библиотеки и повторите загрузку. Требуемый объём указан в подробностях."
-        } else if raw == "Нет соединения с SkinOS Core. Перезапустите приложение."
-                    || raw == "Соединение прервано. Повторите загрузку после перезапуска." {
+            title = "Not enough disk space to install."
+            guidance = "Free up space on the selected library drive and retry the download. The required amount is shown in Details."
+        } else if raw == "No connection to SkinOS Core. Restart the app."
+                    || raw == "Connection lost. Retry the download after restarting." {
             cause = .coreUnavailable
             action = .restartClient
-            title = "Соединение с загрузчиком прервано."
-            guidance = "Перезапустите SkinOS, затем обновите очередь, чтобы проверить состояние загрузок."
+            title = "Connection to the downloader was lost."
+            guidance = "Restart SkinOS, then refresh the queue to check download status."
         } else {
             cause = .unknown
             action = .inspectDetails
-            title = "Не удалось выполнить операцию загрузки."
+            title = "Download operation failed."
             guidance = diagnostic == nil
-                ? "Загрузчик не передал подробностей. Обновите очередь и проверьте состояние загрузки."
-                : "Причина не распознана. Откройте технические подробности; их можно скопировать для сообщения об ошибке."
+                ? "The downloader did not provide details. Refresh the queue to check download status."
+                : "Unrecognized failure reason. Open technical details to inspect or copy them for a bug report."
         }
     }
 }

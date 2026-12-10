@@ -49,15 +49,15 @@ struct SkinOSApp: App {
         .defaultSize(width: 1280, height: 820)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("Проверить обновления SkinOS…") { updates.checkForUpdates() }
+                Button("Check for SkinOS Updates…") { updates.checkForUpdates() }
                     .disabled(!updates.canCheckForUpdates)
             }
             CommandGroup(replacing: .appSettings) {
-                Button("Настройки…") { model.section = .settings }
+                Button("Settings…") { model.section = .settings }
                     .keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(replacing: .newItem) {
-                Button("Обновить библиотеку") { model.refreshLibrary() }
+                Button("Refresh Library") { model.refreshLibrary() }
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(model.account == nil)
             }
@@ -79,15 +79,15 @@ struct RootView: View {
                     HStack(spacing: 12) {
                         if model.needsFreshLogin { Image(systemName: "person.crop.circle.badge.exclamationmark").foregroundStyle(.orange) }
                         else { ProgressView().controlSize(.small) }
-                        Text(model.needsFreshLogin ? model.authMessage : model.reconnectSeconds.map { $0 > 0 ? "Соединение прервано. Повтор через \($0) с" : "Восстанавливаем подключение…" } ?? model.authMessage)
+                        Text(model.needsFreshLogin ? model.authMessage : model.reconnectSeconds.map { $0 > 0 ? "Connection lost. Retrying in \($0)s" : "Reconnecting…" } ?? model.authMessage)
                             .font(.system(size: 12)).monospacedDigit()
                         Spacer()
                         if model.needsFreshLogin {
-                            Button("Войти через QR-код") { model.startQRLogin() }
+                            Button("Sign In via QR Code") { model.startQRLogin() }
                         } else if model.isReconnecting, model.reconnectSeconds != nil {
-                            Button("Повторить сейчас") { model.retryConnection() }
+                            Button("Retry Now") { model.retryConnection() }
                         }
-                        if !model.needsFreshLogin { Button("Отменить") { model.cancelAuth() } }
+                        if !model.needsFreshLogin { Button("Cancel") { model.cancelAuth() } }
                     }.padding(14).background(Theme.accent.opacity(0.06))
                 }
                 if let error = model.errorMessage {
@@ -96,10 +96,10 @@ struct RootView: View {
                         Text(error).font(.system(size: 12)).textSelection(.enabled)
                         Spacer(minLength: 10)
                         if let game = model.selectedGame, model.launchPhases[game.id] == "failed" {
-                            Button("Журнал") { model.showLaunchLog(for: game) }.disabled(!model.coreReady)
+                            Button("Launch Log") { model.showLaunchLog(for: game) }.disabled(!model.coreReady)
                         }
                         Button { model.errorMessage = nil } label: { Image(systemName: "xmark") }
-                            .buttonStyle(.plain).accessibilityLabel("Закрыть сообщение")
+                            .buttonStyle(.plain).accessibilityLabel("Dismiss message")
                     }
                     .padding(14).background(Color.orange.opacity(0.08))
                 }
@@ -156,12 +156,12 @@ struct SidebarView: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("SkinOS").font(.system(size: 22, weight: .bold, design: .rounded))
-                    Text("STEAM ДЛЯ MAC").font(.system(size: 8, weight: .semibold)).tracking(1.25).foregroundStyle(Theme.muted)
+                    Text("STEAM FOR MAC").font(.system(size: 8, weight: .semibold)).tracking(1.25).foregroundStyle(Theme.muted)
                 }
             }
             .padding(.top, 51).padding(.horizontal, 22).padding(.bottom, 43)
 
-            Text("КОЛЛЕКЦИЯ").font(.system(size: 9, weight: .bold)).tracking(1.7)
+            Text("COLLECTION").font(.system(size: 9, weight: .bold)).tracking(1.7)
                 .foregroundStyle(Theme.muted).padding(.horizontal, 25).padding(.bottom, 14)
             ForEach(AppSection.allCases) { section in
                 Button { model.section = section } label: {
@@ -194,10 +194,10 @@ struct SidebarView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 7) {
                     Circle().fill(model.coreReady ? Theme.accent : Theme.muted).frame(width: 5, height: 5)
-                    Text(model.coreReady ? "КЛИЕНТ ГОТОВ" : "НЕТ СОЕДИНЕНИЯ")
+                    Text(model.coreReady ? "CLIENT READY" : "DISCONNECTED")
                         .font(.system(size: 8, weight: .semibold, design: .monospaced)).tracking(1.1)
                 }.foregroundStyle(Theme.muted)
-                Text("Нативный клиент для Mac")
+                Text("Native client for Mac")
                     .font(.system(size: 10)).foregroundStyle(Theme.muted)
             }.padding(25)
             Rectangle().fill(Theme.divider).frame(height: 1)
@@ -205,8 +205,8 @@ struct SidebarView: View {
                 HStack(spacing: 10) {
                     AvatarView(account: model.account, size: 32)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(model.account?.displayName ?? "Ваш аккаунт").font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                        Text(model.account == nil ? "Войти через Steam" : !model.steamConnected ? "Подключение…" : model.presence.title)
+                        Text(model.account?.displayName ?? "Your Account").font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                        Text(model.account == nil ? "Sign in with Steam" : !model.steamConnected ? "Connecting…" : model.presence.title)
                             .font(.system(size: 10)).foregroundStyle(Theme.muted)
                     }
                     Spacer(minLength: 0)
@@ -228,7 +228,7 @@ struct TopBar: View {
             if model.section == .library {
                 HStack(spacing: 9) {
                     Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(Theme.muted)
-                    TextField("Найти игру", text: $model.search).textFieldStyle(.plain).font(.system(size: 12))
+                    TextField("Search games", text: $model.search).textFieldStyle(.plain).font(.system(size: 12))
                     if !model.search.isEmpty {
                         Button { model.search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted) }.buttonStyle(.plain)
                     }
@@ -236,7 +236,7 @@ struct TopBar: View {
                     .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8))
                 Button { model.refreshLibrary() } label: { Image(systemName: "arrow.clockwise").font(.system(size: 13)) }
                     .buttonStyle(.plain).foregroundStyle(Theme.muted)
-                    .disabled(model.account == nil || model.isRefreshing).help("Обновить библиотеку · ⌘R")
+                    .disabled(model.account == nil || model.isRefreshing).help("Refresh library · ⌘R")
             }
         }.padding(.horizontal, 30).frame(height: 72)
         Rectangle().fill(Theme.divider).frame(height: 1)
@@ -252,7 +252,7 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 9) {
-                        Text("Библиотека")
+                        Text("Library")
                             .font(.system(size: 27, weight: .bold, design: .rounded)).tracking(-0.8)
                         Text(subtitle).font(.system(size: 12)).foregroundStyle(Theme.muted)
                     }
@@ -263,11 +263,11 @@ struct LibraryView: View {
                 if model.account == nil {
                     WelcomeView(model: model)
                 } else if model.games.isEmpty && model.isRefreshing {
-                    VStack(spacing: 16) { ProgressView(); Text("Собираем вашу библиотеку…").font(.system(size: 13)).foregroundStyle(Theme.muted) }
+                    VStack(spacing: 16) { ProgressView(); Text("Loading your library…").font(.system(size: 13)).foregroundStyle(Theme.muted) }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if model.filteredGames.isEmpty {
-                    EmptyState(symbol: "square.grid.2x2", title: "Здесь пока нет игр",
-                        subtitle: model.search.isEmpty ? "Попробуйте другой фильтр или обновите библиотеку." : "По запросу «\(model.search)» ничего не найдено.")
+                    EmptyState(symbol: "square.grid.2x2", title: "No games here yet",
+                        subtitle: model.search.isEmpty ? "Try another filter or refresh your library." : "No results found for \"\(model.search)\".")
                 } else {
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: 25) {
@@ -276,8 +276,8 @@ struct LibraryView: View {
                                     withAnimation(.easeInOut(duration: 0.18)) { model.selectedGameID = game.id }
                                     model.loadDetails(game)
                                 }.contextMenu {
-                                    Button(model.favoriteIDs.contains(game.id) ? "Убрать из избранного" : "В избранное") { model.toggleFavorite(game) }
-                                    Button("Открыть в магазине") { model.openStore(game) }
+                                    Button(model.favoriteIDs.contains(game.id) ? "Remove from Favorites" : "Add to Favorites") { model.toggleFavorite(game) }
+                                    Button("Open in Store") { model.openStore(game) }
                                 }
                             }
                         }.padding(.bottom, 30)
@@ -292,8 +292,8 @@ struct LibraryView: View {
     }
 
     var subtitle: String {
-        guard model.account != nil else { return "Подключите аккаунт Steam, чтобы загрузить список игр." }
-        return model.libraryIsCached ? "Сохранённая библиотека · обновите, чтобы получить последние данные." : "Игры текущего аккаунта Steam."
+        guard model.account != nil else { return "Connect your Steam account to load your game list." }
+        return model.libraryIsCached ? "Cached library · refresh to get the latest data." : "Games in the current Steam account."
     }
 }
 
@@ -308,32 +308,32 @@ struct WelcomeView: View {
                 RoundedRectangle(cornerRadius: 22).fill(Theme.surface).frame(width: 90, height: 90).rotationEffect(.degrees(-8))
                 Image(systemName: "gamecontroller.fill").font(.system(size: 35)).foregroundStyle(Theme.accent)
             }.padding(.bottom, 14)
-            Text("Подключение Steam").font(.system(size: 24, weight: .semibold, design: .rounded)).tracking(-0.5)
-            Text("Подключите Steam, чтобы увидеть свои игры,\nустанавливать их и запускать прямо отсюда.")
+            Text("Connect Steam").font(.system(size: 24, weight: .semibold, design: .rounded)).tracking(-0.5)
+            Text("Connect Steam to view your games,\ninstall them, and launch directly from here.")
                 .font(.system(size: 13)).foregroundStyle(Theme.muted).multilineTextAlignment(.center).lineSpacing(5).padding(.top, 13)
             if model.isAuthenticating || model.isReconnecting {
                 ProgressView().controlSize(.small).padding(.top, 28)
                 Text(model.authMessage).font(.system(size: 12)).foregroundStyle(Theme.muted).padding(.top, 12)
             } else if let saved = model.savedAccounts.first, !model.needsFreshLogin {
                 Button { model.restore(saved) } label: {
-                    Label("Продолжить как \(saved.displayName)", systemImage: "arrow.right")
+                    Label("Continue as \(saved.displayName)", systemImage: "arrow.right")
                         .font(.system(size: 13, weight: .semibold)).padding(.horizontal, 25).padding(.vertical, 14)
                 }.buttonStyle(AccentButtonStyle()).disabled(!model.coreReady || model.isAuthenticating).padding(.top, 28)
-                Button("Войти в другой аккаунт") { model.startQRLogin() }
+                Button("Sign in to another account") { model.startQRLogin() }
                     .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Theme.accent).padding(.top, 13)
             } else {
                 Button { model.startQRLogin() } label: {
-                    Label("Подключить Steam", systemImage: "qrcode").font(.system(size: 13, weight: .semibold))
+                    Label("Connect Steam", systemImage: "qrcode").font(.system(size: 13, weight: .semibold))
                         .padding(.horizontal, 25).padding(.vertical, 14)
                 }.buttonStyle(AccentButtonStyle()).disabled(!model.coreReady).padding(.top, 28)
             }
-            Text(model.isAuthenticating ? model.authMessage : "Вход через Steam Guard · пароль не нужен")
+            Text(model.isAuthenticating ? model.authMessage : "Sign in via Steam Guard · no password required")
                 .font(.system(size: 10)).foregroundStyle(Theme.muted).padding(.top, 16)
             Spacer()
             HStack(spacing: 28) {
-                Label("Нативный интерфейс", systemImage: "apple.logo")
-                Label("Ваша библиотека", systemImage: "square.stack")
-                Label("Прямое подключение", systemImage: "bolt.horizontal")
+                Label("Native interface", systemImage: "apple.logo")
+                Label("Your library", systemImage: "square.stack")
+                Label("Direct connection", systemImage: "bolt.horizontal")
             }.font(.system(size: 10)).foregroundStyle(Theme.muted).padding(.bottom, 33)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -355,7 +355,7 @@ struct GameCard: View {
                     .overlay(RoundedRectangle(cornerRadius: 11).stroke(selected ? Theme.accent : .white.opacity(hovered ? 0.18 : 0.04), lineWidth: selected ? 2 : 1))
                     .overlay(alignment: .bottomLeading) {
                         if game.isInstalled {
-                            Label(game.updateAvailable ? "Есть обновление" : game.installedVersion.map { "Установлена · \($0.title)" } ?? "Установлена", systemImage: game.updateAvailable ? "arrow.down.circle.fill" : "checkmark.circle.fill")
+                            Label(game.updateAvailable ? "Update Available" : game.installedVersion.map { "Installed · \($0.title)" } ?? "Installed", systemImage: game.updateAvailable ? "arrow.down.circle.fill" : "checkmark.circle.fill")
                                 .font(.system(size: 8, weight: .semibold))
                                 .padding(.horizontal, 7).padding(.vertical, 5).background(.black.opacity(0.65), in: Capsule()).padding(8)
                         }
@@ -366,7 +366,7 @@ struct GameCard: View {
                         Text(game.playtime).font(.system(size: 10)).foregroundStyle(Theme.muted)
                         Spacer()
                         if let platform = game.installedVersion {
-                            Image(systemName: platform.symbol).font(.system(size: 10)).foregroundStyle(Theme.muted).help("Установлена версия \(platform.title)")
+                            Image(systemName: platform.symbol).font(.system(size: 10)).foregroundStyle(Theme.muted).help("Installed \(platform.title) version")
                         } else if game.supportsMacOS { Image(systemName: "apple.logo").font(.system(size: 10)).foregroundStyle(Theme.muted) }
                     }
                     if let download, download.isActive {
@@ -389,9 +389,9 @@ struct GameDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 HStack {
-                    Text("ОБ ИГРЕ").font(.system(size: 9, weight: .bold)).tracking(1.5).foregroundStyle(Theme.muted)
+                    Text("ABOUT GAME").font(.system(size: 9, weight: .bold)).tracking(1.5).foregroundStyle(Theme.muted)
                     Spacer()
-                    Button { model.toggleFavorite(game) } label: { Image(systemName: model.favoriteIDs.contains(game.id) ? "star.fill" : "star").foregroundStyle(model.favoriteIDs.contains(game.id) ? Theme.accent : Theme.muted) }.buttonStyle(.plain).help("Избранное")
+                    Button { model.toggleFavorite(game) } label: { Image(systemName: model.favoriteIDs.contains(game.id) ? "star.fill" : "star").foregroundStyle(model.favoriteIDs.contains(game.id) ? Theme.accent : Theme.muted) }.buttonStyle(.plain).help("Favorites")
                     Button { withAnimation { model.selectedGameID = nil } } label: { Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(Theme.muted) }.buttonStyle(.plain)
                 }
                 GameArtwork(url: game.headerURL).aspectRatio(460.0 / 215.0, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 10))
@@ -407,20 +407,20 @@ struct GameDetailView: View {
                             .disabled(!model.steamConnected || !model.coreReady || model.launchIsActive(game) || downloadInProgress)
                         if ["running", "stopping"].contains(model.launchPhases[game.id] ?? "") {
                             Button { model.stopGame(game) } label: {
-                                Label(model.launchPhases[game.id] == "stopping" ? "Завершаем…" : "Завершить", systemImage: "stop.fill")
+                                Label(model.launchPhases[game.id] == "stopping" ? "Stopping…" : "Stop", systemImage: "stop.fill")
                                     .font(.system(size: 13, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 11)
                             }.buttonStyle(.bordered).tint(.orange)
                                 .disabled(model.launchPhases[game.id] != "running" || !model.coreReady)
                         }
                         if game.updateAvailable {
                             Button { model.install(game, update: true) } label: {
-                                Label("Обновить игру", systemImage: "arrow.down.circle")
+                                Label("Update Game", systemImage: "arrow.down.circle")
                                     .font(.system(size: 12, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 10)
                             }.buttonStyle(.bordered)
                                 .disabled(downloadInProgress || model.launchIsActive(game) || !model.coreReady)
                         }
                     } else {
-                        Button { model.install(game) } label: { Label("Установить", systemImage: "arrow.down").font(.system(size: 13, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 14) }
+                        Button { model.install(game) } label: { Label("Install", systemImage: "arrow.down").font(.system(size: 13, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 14) }
                             .buttonStyle(AccentButtonStyle())
                             .disabled(!model.canInstall(game) || downloadInProgress || !model.steamConnected || !model.coreReady)
                     }
@@ -437,29 +437,29 @@ struct GameDetailView: View {
                     }
                     if game.isInstalled || model.launchPhases[game.id] != nil {
                         Button { model.showLaunchLog(for: game) } label: {
-                            Label("Журнал запуска", systemImage: "doc.text.magnifyingglass")
+                            Label("Launch Log", systemImage: "doc.text.magnifyingglass")
                                 .font(.system(size: 11)).frame(maxWidth: .infinity).padding(.vertical, 8)
                         }.buttonStyle(.bordered).disabled(!model.coreReady)
                     }
                     if let download = model.downloads[game.id], !download.complete {
                         DownloadMeter(download: download)
                         DownloadControls(model: model, download: download)
-                        Button("Открыть загрузки") { model.section = .downloads }
+                        Button("Open Downloads") { model.section = .downloads }
                             .buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(Theme.muted)
                     }
                     Button { model.openStore(game) } label: {
-                        Label("Открыть в магазине", systemImage: "bag")
+                        Label("Open in Store", systemImage: "bag")
                             .font(.system(size: 11)).frame(maxWidth: .infinity).padding(.vertical, 8)
                     }.buttonStyle(.bordered)
                     Button { model.showSettings(for: game) } label: {
-                        Label("Свойства игры", systemImage: "slider.horizontal.3")
+                        Label("Game Properties", systemImage: "slider.horizontal.3")
                             .font(.system(size: 11)).frame(maxWidth: .infinity).padding(.vertical, 8)
                     }.buttonStyle(.bordered).disabled(!model.coreReady)
                     if game.isInstalled {
                         Button { model.checkUpdates(for: game) } label: {
                             HStack(spacing: 7) {
                                 if model.isCheckingUpdates { ProgressView().controlSize(.mini) }
-                                Text("Проверить обновления").font(.system(size: 10))
+                                Text("Check for Updates").font(.system(size: 10))
                             }
                         }.buttonStyle(.plain).foregroundStyle(Theme.muted)
                             .disabled(model.isCheckingUpdates || model.account == nil || !model.coreReady)
@@ -470,16 +470,16 @@ struct GameDetailView: View {
                 }
                 Rectangle().fill(Theme.divider).frame(height: 1)
                 VStack(alignment: .leading, spacing: 18) {
-                    DetailValue(title: "АККАУНТ ДЛЯ ИГРЫ", value: model.account?.displayName ?? "не выбран", symbol: "person.crop.circle")
-                    DetailValue(title: "ВРЕМЯ В ИГРЕ", value: game.playtime, symbol: "clock")
-                    DetailValue(title: "СОСТОЯНИЕ", value: game.isInstalled ? "Установлена" : "В вашей библиотеке", symbol: game.isInstalled ? "internaldrive" : "checkmark.seal")
+                    DetailValue(title: "GAME ACCOUNT", value: model.account?.displayName ?? "not selected", symbol: "person.crop.circle")
+                    DetailValue(title: "PLAYTIME", value: game.playtime, symbol: "clock")
+                    DetailValue(title: "STATUS", value: game.isInstalled ? "Installed" : "In your library", symbol: game.isInstalled ? "internaldrive" : "checkmark.seal")
                 }
                 Rectangle().fill(Theme.divider).frame(height: 1)
                 RequirementsView(model: model, game: game)
                 GameUninstallButton(model: model, game: game)
                 if let directory = game.installedDirectory {
                     Button { NSWorkspace.shared.open(URL(fileURLWithPath: directory, isDirectory: true)) } label: {
-                        Label("Открыть папку игры", systemImage: "folder").font(.system(size: 11)).foregroundStyle(Theme.muted)
+                        Label("Open Game Folder", systemImage: "folder").font(.system(size: 11)).foregroundStyle(Theme.muted)
                     }.buttonStyle(.plain)
                 }
             }.padding(23)
@@ -487,10 +487,10 @@ struct GameDetailView: View {
     }
 
     private var platformLabel: String {
-        if game.installedVersion == .macOS { return "Установлена версия для macOS" }
+        if game.installedVersion == .macOS { return "macOS version installed" }
         if game.installedPlatform == "windows" { return "Windows · NotProton" }
-        if game.supportsMacOS { return "Есть версия для macOS" }
-        return game.supportsWindows ? "Windows · NotProton" : "Нет версии для Mac или Windows"
+        if game.supportsMacOS { return "macOS version available" }
+        return game.supportsWindows ? "Windows · NotProton" : "No Mac or Windows version available"
     }
 
     var downloadInProgress: Bool {
@@ -505,7 +505,7 @@ struct AccountView: View {
     @ObservedObject var model: AppModel
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
-            Text("Аккаунты Steam").font(.system(size: 27, weight: .bold, design: .rounded)).tracking(-0.8)
+            Text("Steam Accounts").font(.system(size: 27, weight: .bold, design: .rounded)).tracking(-0.8)
             if let account = model.account {
                 HStack(spacing: 20) {
                     AvatarView(account: account, size: 70)
@@ -518,13 +518,13 @@ struct AccountView: View {
                     PresenceMenu(model: model)
                 }.padding(25).background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
                 HStack(spacing: 35) {
-                    DetailValue(title: "ИГР В БИБЛИОТЕКЕ", value: "\(model.games.count)", symbol: "square.stack")
-                    DetailValue(title: "ДЛЯ MAC", value: "\(model.games.filter(\.supportsMacOS).count)", symbol: "apple.logo")
-                    DetailValue(title: "УСТАНОВЛЕНО", value: "\(model.games.filter(\.isInstalled).count)", symbol: "internaldrive")
+                    DetailValue(title: "GAMES IN LIBRARY", value: "\(model.games.count)", symbol: "square.stack")
+                    DetailValue(title: "FOR MAC", value: "\(model.games.filter(\.supportsMacOS).count)", symbol: "apple.logo")
+                    DetailValue(title: "INSTALLED", value: "\(model.games.filter(\.isInstalled).count)", symbol: "internaldrive")
                 }.padding(.vertical, 10)
                 HStack(spacing: 15) {
-                    Button("Открыть профиль Steam") { model.showProfile() }.buttonStyle(.bordered)
-                    Button("Выйти из аккаунта") { model.logout() }.buttonStyle(.bordered)
+                    Button("Open Steam Profile") { model.showProfile() }.buttonStyle(.bordered)
+                    Button("Sign Out") { model.logout() }.buttonStyle(.bordered)
                 }
                 Spacer()
             } else { WelcomeView(model: model) }
@@ -542,17 +542,17 @@ struct LoginView: View {
     var body: some View {
         VStack(spacing: 22) {
             HStack {
-                Text("ПОДКЛЮЧЕНИЕ STEAM").font(.system(size: 9, weight: .semibold)).tracking(1.6).foregroundStyle(Theme.muted)
+                Text("CONNECT STEAM").font(.system(size: 9, weight: .semibold)).tracking(1.6).foregroundStyle(Theme.muted)
                 Spacer()
                 Button { password = ""; guardCode = ""; model.cancelAuth() } label: { Image(systemName: "xmark").font(.system(size: 12)) }.buttonStyle(.plain)
             }
             VStack(spacing: 10) {
-                Text("Вход в Steam").font(.system(size: 27, weight: .bold, design: .rounded)).tracking(-0.7)
-                Text("Войдите в аккаунт, которому принадлежат игры.").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                Text("Sign in to Steam").font(.system(size: 27, weight: .bold, design: .rounded)).tracking(-0.7)
+                Text("Sign in to the account that owns your games.").font(.system(size: 12)).foregroundStyle(Theme.muted)
             }
-            Picker("Способ входа", selection: $mode) {
-                Text("QR-код").tag(0)
-                Text("Логин и пароль").tag(1)
+            Picker("Sign-in method", selection: $mode) {
+                Text("QR Code").tag(0)
+                Text("Username & Password").tag(1)
             }.pickerStyle(.segmented).frame(width: 300)
                 .onChange(of: mode) { _, newValue in
                     model.cancelAuth(dismiss: false)
@@ -563,9 +563,9 @@ struct LoginView: View {
                 VStack(spacing: 16) {
                     Image(systemName: "lock.shield").font(.system(size: 36)).foregroundStyle(Theme.accent)
                     Text(model.guardMessage).font(.system(size: 12)).multilineTextAlignment(.center)
-                    SecureField("Код Steam Guard", text: $guardCode).textFieldStyle(.roundedBorder).frame(width: 245)
+                    SecureField("Steam Guard Code", text: $guardCode).textFieldStyle(.roundedBorder).frame(width: 245)
                         .onSubmit { submitGuard() }
-                    Button("Подтвердить", action: submitGuard).buttonStyle(.borderedProminent).disabled(guardCode.isEmpty)
+                    Button("Verify", action: submitGuard).buttonStyle(.borderedProminent).disabled(guardCode.isEmpty)
                 }.frame(height: 235)
             } else if mode == 0 {
                 ZStack {
@@ -576,19 +576,19 @@ struct LoginView: View {
                         VStack(spacing: 15) {
                             if model.isAuthenticating { ProgressView().tint(.black) }
                             else { Image(systemName: "qrcode").font(.system(size: 48)).foregroundStyle(.black.opacity(0.65)) }
-                            Text(model.isAuthenticating ? "Создаём QR-код…" : "QR-код не готов").font(.system(size: 11)).foregroundStyle(.black.opacity(0.6))
+                            Text(model.isAuthenticating ? "Generating QR code…" : "QR code not ready").font(.system(size: 11)).foregroundStyle(.black.opacity(0.6))
                         }
                     }
                 }.frame(height: 235)
             } else {
                 VStack(alignment: .leading, spacing: 15) {
-                    Text("ЛОГИН STEAM").font(.system(size: 9, weight: .bold)).tracking(1.2).foregroundStyle(Theme.muted)
-                    TextField("Имя аккаунта", text: $accountName).textFieldStyle(.roundedBorder)
+                    Text("STEAM USERNAME").font(.system(size: 9, weight: .bold)).tracking(1.2).foregroundStyle(Theme.muted)
+                    TextField("Account name", text: $accountName).textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
-                    Text("ПАРОЛЬ").font(.system(size: 9, weight: .bold)).tracking(1.2).foregroundStyle(Theme.muted)
-                    SecureField("Пароль", text: $password).textFieldStyle(.roundedBorder).onSubmit { submitPassword() }
+                    Text("PASSWORD").font(.system(size: 9, weight: .bold)).tracking(1.2).foregroundStyle(Theme.muted)
+                    SecureField("Password", text: $password).textFieldStyle(.roundedBorder).onSubmit { submitPassword() }
                     Button(action: submitPassword) {
-                        Text("Войти").font(.system(size: 13, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
+                        Text("Sign In").font(.system(size: 13, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
                     }.buttonStyle(AccentButtonStyle()).disabled(accountName.isEmpty || password.isEmpty || model.isAuthenticating)
                 }.frame(width: 300, height: 235)
             }
@@ -597,7 +597,7 @@ struct LoginView: View {
                 Text(error).font(.system(size: 11)).foregroundStyle(.orange).multilineTextAlignment(.center)
             }
             if mode == 0 {
-                Button("Обновить QR-код") { model.startQRLogin() }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Theme.accent)
+                Button("Refresh QR Code") { model.startQRLogin() }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Theme.accent)
                     .disabled(!model.coreReady)
             }
         }.padding(32).frame(width: 460).background(Theme.background)

@@ -26,16 +26,16 @@ struct AppUpdateConfiguration: Equatable {
 @MainActor
 extension AppModel {
     var appUpdateBlockReason: String? {
-        if anyGameActive { return "Закройте запущенную игру перед установкой обновления SkinOS." }
+        if anyGameActive { return "Close the running game before installing the SkinOS update." }
         if downloads.values.contains(where: { $0.isRunning || ($0.phase == "queued" && $0.isActive) })
             || !pendingEnqueueGames.isEmpty || !pendingDownloadControls.isEmpty {
-            return "Приостановите загрузки игр перед установкой обновления SkinOS."
+            return "Pause game downloads before installing the SkinOS update."
         }
         if !uninstallingGames.isEmpty || steamInputBusy {
-            return "Дождитесь завершения текущей операции с игрой."
+            return "Wait for the current game operation to finish."
         }
         if !coreReady || (account != nil && !downloadQueueReady) {
-            return "Дождитесь подключения клиента и загрузки очереди."
+            return "Wait for the client to connect and load the download queue."
         }
         return nil
     }
@@ -68,7 +68,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
         started = true
         self.model = model
         guard let configuration = AppUpdateConfiguration(info: bundle.infoDictionary ?? [:]) else {
-            notice = "Автообновления не настроены для этой сборки."
+            notice = "Automatic updates are not configured for this build."
             return
         }
         self.configuration = configuration
@@ -82,7 +82,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
             try controller.updater.start()
             isConfigured = true
         } catch {
-            notice = "Не удалось запустить проверку обновлений: \(error.localizedDescription)"
+            notice = "Failed to start update check: \(error.localizedDescription)"
         }
     }
 
@@ -142,7 +142,7 @@ final class AppUpdates: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
-        notice = "Установлена последняя версия SkinOS."
+        notice = "SkinOS is up to date."
     }
 }
 
@@ -151,23 +151,23 @@ struct AppUpdateSettingsView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        SettingsCard(title: "Обновления SkinOS", symbol: "arrow.triangle.2.circlepath") {
+        SettingsCard(title: "SkinOS Updates", symbol: "arrow.triangle.2.circlepath") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("Версия \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "не определена")")
+                    Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown")")
                         .font(.system(size: 12, weight: .medium))
                     Spacer()
-                    Button("Проверить обновления…") { updates.checkForUpdates() }
+                    Button("Check for Updates…") { updates.checkForUpdates() }
                         .disabled(!updates.canCheckForUpdates)
                 }
-                Toggle("Проверять обновления автоматически", isOn: Binding(
+                Toggle("Check for updates automatically", isOn: Binding(
                     get: { updates.automaticallyChecksForUpdates }, set: updates.setAutomaticChecks))
                     .toggleStyle(.switch).controlSize(.small).font(.system(size: 12))
                     .disabled(!updates.isConfigured)
-                Text("Обновления загружаются с GitHub и проверяются по цифровой подписи. Установка требует вашего подтверждения и доступна, когда игры и загрузки не выполняются.")
+                Text("Updates are downloaded from GitHub and verified with a digital signature. Installation requires your confirmation and is available when no games or downloads are active.")
                     .font(.system(size: 11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 if let date = updates.lastUpdateCheckDate {
-                    Text("Последняя проверка: \(date.formatted(date: .abbreviated, time: .shortened))")
+                    Text("Last checked: \(date.formatted(date: .abbreviated, time: .shortened))")
                         .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 }
                 if let notice = updates.notice {
@@ -175,7 +175,7 @@ struct AppUpdateSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
                 if updates.pendingInstallation {
-                    Button("Установить и перезапустить SkinOS") { updates.installPendingUpdate() }
+                    Button("Install and Relaunch SkinOS") { updates.installPendingUpdate() }
                         .disabled(model.appUpdateBlockReason != nil)
                     if let reason = model.appUpdateBlockReason {
                         Text(reason).font(.system(size: 11)).foregroundStyle(.orange)

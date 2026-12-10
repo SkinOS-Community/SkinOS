@@ -21,13 +21,13 @@ struct RemovalTests {
         let payload: [String: Any] = ["appid": 42, "install_dir": "/games/current", "additional_install_dirs": ["/games/legacy"],
             "partial_dirs": ["/downloads/42"], "remove_bytes": 2048, "shared_appids": [70], "confirmation_token": "synthetic-token"]
         let plan = UninstallPlan(json: payload, requestID: "preview")!
-        #expect(plan.confirmationText.contains("Общая папка нужна другим играм и останется."))
+        #expect(plan.confirmationText.contains("The shared folder is needed by other games and will be kept."))
         #expect(plan.confirmationText.contains("/games/current"))
         #expect(plan.confirmationText.contains("/games/legacy"))
         #expect(plan.confirmationText.contains("/downloads/42"))
-        #expect(plan.confirmationText.contains("безвозвратно"))
+        #expect(plan.confirmationText.contains("permanently"))
         #expect(!plan.confirmationText.contains("synthetic-token"))
-        #expect(!plan.confirmationText.contains("Корзин"))
+        #expect(!plan.confirmationText.contains("Trash"))
         var missingToken = payload; missingToken.removeValue(forKey: "confirmation_token")
         #expect(UninstallPlan(json: missingToken, requestID: "preview") == nil)
     }
@@ -104,7 +104,7 @@ struct RemovalTests {
         model.uninstallingGames.insert(42)
         model.receive(["id": "uninstall", "event": "game_uninstalled", "payload": ["appid": 42, "shared_directory_retained": true]])
         #expect(!model.games[0].isInstalled)
-        #expect(model.uninstallNotices[42] == "Игра удалена из установленных. Общая папка сохранена для других игр.")
+        #expect(model.uninstallNotices[42] == "Game uninstalled. The shared folder was kept for other games.")
         #expect(model.games[0].installedBuildID == nil)
         #expect(model.games[0].installedSizeBytes == nil)
         #expect(model.games[0].installedPlatform == nil)

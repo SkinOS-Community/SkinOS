@@ -21,7 +21,7 @@ struct PresenceMenu: View {
         } label: {
             HStack(spacing: 7) {
                 Circle().fill(model.presence.color).frame(width: 6, height: 6)
-                Text(model.presencePending ? "Меняем статус…" : model.presence.title).font(.system(size: 11))
+                Text(model.presencePending ? "Updating status…" : model.presence.title).font(.system(size: 11))
             }
         }.menuStyle(.borderlessButton).fixedSize().disabled(model.presencePending || model.account == nil || !model.coreReady)
     }
@@ -36,18 +36,18 @@ struct FriendsView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Друзья").font(.system(size: 25, weight: .bold, design: .rounded))
-                            Text("\(model.friends.filter { $0.state != .offline }.count) в сети · \(model.friends.count) всего")
+                            Text("Friends").font(.system(size: 25, weight: .bold, design: .rounded))
+                            Text("\(model.friends.filter { $0.state != .offline }.count) online · \(model.friends.count) total")
                                 .font(.system(size: 10)).foregroundStyle(Theme.muted)
                         }
                         Spacer()
                         Button { model.refreshFriends() } label: { Image(systemName: "arrow.clockwise") }
-                            .buttonStyle(.plain).foregroundStyle(Theme.muted).disabled(model.friendsLoading).help("Обновить друзей")
+                            .buttonStyle(.plain).foregroundStyle(Theme.muted).disabled(model.friendsLoading).help("Refresh friends")
                     }.padding(.bottom, 18)
                     PresenceMenu(model: model).padding(.bottom, 18)
                     HStack(spacing: 9) {
                         Image(systemName: "magnifyingglass").foregroundStyle(Theme.muted)
-                        TextField("Найти друга", text: $model.friendSearch).textFieldStyle(.plain)
+                        TextField("Find a friend", text: $model.friendSearch).textFieldStyle(.plain)
                     }.font(.system(size: 11)).padding(11).background(Theme.surface, in: RoundedRectangle(cornerRadius: 8)).padding(.bottom, 16)
                     if let error = model.friendsError {
                         Text(error).font(.system(size: 11)).foregroundStyle(.orange).padding(.bottom, 12)
@@ -55,7 +55,7 @@ struct FriendsView: View {
                     if model.friendsLoading && !model.friendsLoaded {
                         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if model.filteredFriends.isEmpty {
-                        Text(model.friendsLoaded && model.friends.isEmpty ? "В списке пока нет друзей" : "Никого не найдено")
+                        Text(model.friendsLoaded && model.friends.isEmpty ? "No friends in your list yet" : "No matches found")
                             .font(.system(size: 12)).foregroundStyle(Theme.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ScrollView {
@@ -63,7 +63,7 @@ struct FriendsView: View {
                                 ForEach(model.filteredFriends) { friend in
                                     Button { model.selectFriend(friend) } label: { FriendRow(friend: friend, unread: model.unreadCounts[friend.id] ?? 0, selected: model.selectedFriendID == friend.id) }
                                         .buttonStyle(.plain)
-                                        .contextMenu { Button("Открыть профиль") { model.showProfile(friend.id) } }
+                                        .contextMenu { Button("Open Profile") { model.showProfile(friend.id) } }
                                 }
                             }
                         }.scrollIndicators(.hidden)
@@ -73,7 +73,7 @@ struct FriendsView: View {
                 if let friend = model.selectedFriend {
                     ChatView(model: model, friend: friend).id(friend.id)
                 } else {
-                    EmptyState(symbol: "bubble.left.and.bubble.right", title: "Выберите чат", subtitle: "Выберите друга, чтобы открыть переписку.\nПри входе установлен статус «Невидимка».")
+                    EmptyState(symbol: "bubble.left.and.bubble.right", title: "Select a Chat", subtitle: "Select a friend to open the conversation.\nYour status is set to Invisible on sign-in.")
                 }
             }
             .onAppear {
@@ -125,8 +125,8 @@ struct ChatView: View {
                 }
                 Spacer()
                 Button { model.loadChat(friend.id) } label: { Image(systemName: "arrow.clockwise") }
-                    .help("Обновить переписку").disabled(model.chatLoading.contains(friend.id))
-                Button { model.showProfile(friend.id) } label: { Image(systemName: "person.crop.rectangle") }.help("Открыть профиль")
+                    .help("Refresh chat").disabled(model.chatLoading.contains(friend.id))
+                Button { model.showProfile(friend.id) } label: { Image(systemName: "person.crop.rectangle") }.help("Open profile")
             }.buttonStyle(.plain).padding(24)
             Rectangle().fill(Theme.divider).frame(height: 1)
             if let error = model.chatErrors[friend.id] {
@@ -141,7 +141,7 @@ struct ChatView: View {
                     LazyVStack(alignment: .leading, spacing: 17) {
                         if model.chatLoading.contains(friend.id) { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(12) }
                         if messages.isEmpty && !model.chatLoading.contains(friend.id) {
-                            Text("Здесь появится ваша переписка").font(.system(size: 12)).foregroundStyle(Theme.muted).frame(maxWidth: .infinity).padding(.top, 40)
+                            Text("Your conversation will appear here").font(.system(size: 12)).foregroundStyle(Theme.muted).frame(maxWidth: .infinity).padding(.top, 40)
                         }
                         ForEach(messages) { message in
                             ChatBubble(message: message) { model.retryMessage(message, to: friend.id) }.id(message.id)
@@ -153,15 +153,15 @@ struct ChatView: View {
             }
             VStack(alignment: .trailing, spacing: 9) {
                 HStack(alignment: .bottom, spacing: 12) {
-                    TextField("Написать сообщение…", text: $draft, axis: .vertical)
+                    TextField("Write a message…", text: $draft, axis: .vertical)
                         .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1...6)
                         .onSubmit(send).padding(14).background(Theme.surface, in: RoundedRectangle(cornerRadius: 11))
                     Button(action: send) {
                         Image(systemName: "arrow.up").font(.system(size: 17, weight: .semibold)).frame(width: 42, height: 43)
-                    }.buttonStyle(AccentButtonStyle()).disabled(!canSend).help("Отправить сообщение")
+                    }.buttonStyle(AccentButtonStyle()).disabled(!canSend).help("Send message")
                 }
-                if draft.utf8.count > 6_000 { Text("Сообщение слишком длинное").font(.system(size: 10)).foregroundStyle(.orange) }
-                else { Text("Enter: отправить · Shift+Enter: новая строка").font(.system(size: 9)).foregroundStyle(Theme.muted) }
+                if draft.utf8.count > 6_000 { Text("Message is too long").font(.system(size: 10)).foregroundStyle(.orange) }
+                else { Text("Enter: send · Shift+Enter: new line").font(.system(size: 9)).foregroundStyle(Theme.muted) }
             }.padding(22)
         }
     }
@@ -182,9 +182,9 @@ struct ChatBubble: View {
                 HStack(spacing: 7) {
                     Text(Date(timeIntervalSince1970: message.timestamp), format: .dateTime.day().month().hour().minute())
                     if message.outgoing {
-                        if message.state == "sending" { Text("Отправка…") }
-                        else if message.state == "failed" { Button("Не отправлено · Повторить", action: retry).buttonStyle(.plain).foregroundStyle(.orange) }
-                        else { Image(systemName: "checkmark").foregroundStyle(Theme.accent).help("Принято Steam") }
+                        if message.state == "sending" { Text("Sending…") }
+                        else if message.state == "failed" { Button("Not sent · Retry", action: retry).buttonStyle(.plain).foregroundStyle(.orange) }
+                        else { Image(systemName: "checkmark").foregroundStyle(Theme.accent).help("Accepted by Steam") }
                     }
                 }.font(.system(size: 9)).foregroundStyle(Theme.muted)
             }

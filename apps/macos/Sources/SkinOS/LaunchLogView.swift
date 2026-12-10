@@ -39,7 +39,7 @@ extension AppModel {
             latestGameLogRequests[game.id] = id
         } else {
             loadingGameLogs.remove(game.id)
-            gameLogErrors[game.id] = "Нет соединения с SkinOS Core. Повторите после подключения."
+            gameLogErrors[game.id] = "No connection to SkinOS Core. Try again once connected."
         }
     }
 
@@ -50,12 +50,12 @@ extension AppModel {
         latestGameLogRequests.removeValue(forKey: appID)
         loadingGameLogs.remove(appID)
         if event == "error" {
-            gameLogErrors[appID] = payload["message"] as? String ?? "Не удалось прочитать журнал запуска."
+            gameLogErrors[appID] = payload["message"] as? String ?? "Failed to read launch log."
         } else if let log = GameLaunchLog(json: payload), log.appID == appID {
             gameLogs[appID] = log
             gameLogErrors[appID] = nil
         } else {
-            gameLogErrors[appID] = "Получен некорректный журнал. Обновите его ещё раз."
+            gameLogErrors[appID] = "Received an invalid launch log. Refresh it again."
         }
         return true
     }
@@ -73,18 +73,18 @@ struct LaunchLogView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 18) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("ЖУРНАЛ ЗАПУСКА").font(.system(size: 9, weight: .semibold)).tracking(1.4).foregroundStyle(Theme.muted)
+                    Text("LAUNCH LOG").font(.system(size: 9, weight: .semibold)).tracking(1.4).foregroundStyle(Theme.muted)
                     Text(game.name).font(.system(size: 24, weight: .bold, design: .rounded)).lineLimit(2)
                     if let updated = log?.updatedAt {
-                        Text("Обновлён \(updated.formatted(date: .abbreviated, time: .standard))")
+                        Text("Updated \(updated.formatted(date: .abbreviated, time: .standard))")
                             .font(.system(size: 10)).foregroundStyle(Theme.muted)
                     } else {
-                        Text("Этапы запуска и сообщения игры").font(.system(size: 10)).foregroundStyle(Theme.muted)
+                        Text("Launch stages and game messages").font(.system(size: 10)).foregroundStyle(Theme.muted)
                     }
                 }
                 Spacer()
                 Button { dismiss() } label: { Image(systemName: "xmark").font(.system(size: 12)) }
-                    .buttonStyle(.plain).help("Закрыть журнал").keyboardShortcut(.cancelAction)
+                    .buttonStyle(.plain).help("Close log").keyboardShortcut(.cancelAction)
             }.padding(24)
             Rectangle().fill(Theme.divider).frame(height: 1)
             if let error = model.gameLogErrors[game.id] {
@@ -94,7 +94,7 @@ struct LaunchLogView: View {
             if loading && log == nil {
                 VStack(spacing: 13) {
                     ProgressView()
-                    Text("Читаем журнал…").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                    Text("Reading log…").font(.system(size: 12)).foregroundStyle(Theme.muted)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let log, !log.text.isEmpty {
                 ScrollView([.vertical, .horizontal]) {
@@ -103,22 +103,22 @@ struct LaunchLogView: View {
                         .frame(maxWidth: .infinity, alignment: .topLeading).padding(20)
                 }.background(Theme.sidebar)
             } else {
-                EmptyState(symbol: "doc.text.magnifyingglass", title: "Журнал пока пуст",
-                           subtitle: "После запуска здесь появятся его этапы и подробности ошибок.")
+                EmptyState(symbol: "doc.text.magnifyingglass", title: "Log is empty",
+                           subtitle: "Launch stages and error details will appear here after starting the game.")
             }
             Rectangle().fill(Theme.divider).frame(height: 1)
             HStack(spacing: 13) {
                 Button { copied = false; model.loadLaunchLog(for: game) } label: {
                     HStack(spacing: 7) {
                         if loading { ProgressView().controlSize(.mini) }
-                        Label("Обновить", systemImage: "arrow.clockwise")
+                        Label("Refresh", systemImage: "arrow.clockwise")
                     }
                 }.disabled(loading || !model.coreReady)
-                Button(action: copyReport) { Label(copied ? "Скопировано" : "Копировать отчёт", systemImage: copied ? "checkmark" : "doc.on.doc") }
+                Button(action: copyReport) { Label(copied ? "Copied" : "Copy Report", systemImage: copied ? "checkmark" : "doc.on.doc") }
                     .disabled(log?.text.isEmpty != false)
                 Spacer()
                 if log?.truncated == true {
-                    Text("Показана последняя часть журнала").font(.system(size: 10)).foregroundStyle(Theme.muted)
+                    Text("Showing the tail of the log").font(.system(size: 10)).foregroundStyle(Theme.muted)
                 }
             }.font(.system(size: 11)).padding(20)
         }.frame(width: 820, height: 610).background(Theme.background)

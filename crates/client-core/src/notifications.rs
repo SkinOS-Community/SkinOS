@@ -303,7 +303,7 @@ impl NotificationState {
                 );
                 let title = social
                     .persona_name(message.steamid)
-                    .unwrap_or_else(|| "Новое сообщение Steam".into());
+                    .unwrap_or_else(|| "New Steam message".into());
                 let row = Notice {
                     id,
                     r#type: 13,
@@ -368,13 +368,13 @@ impl NotificationState {
                     };
                     let name = social.persona_name(friend.steamid);
                     let body = name
-                        .map(|name| format!("{} хочет добавить вас в друзья", plain(&name, 100)))
-                        .unwrap_or_else(|| "Получена заявка в друзья в Steam".into());
+                        .map(|name| format!("{} wants to add you as a friend", plain(&name, 100)))
+                        .unwrap_or_else(|| "Received a Steam friend request".into());
                     let row = Notice {
                         id: key,
                         r#type: 5,
                         category: "friend_request".into(),
-                        title: "Заявка в друзья".into(),
+                        title: "Friend request".into(),
                         body,
                         url: Some("https://steamcommunity.com/my/friends/pending".into()),
                         appid: None,
@@ -398,7 +398,7 @@ impl NotificationState {
                     {
                         let mut row = old.clone();
                         row.body =
-                            format!("{} хочет добавить вас в друзья", plain(&persona.name, 100));
+                            format!("{} wants to add you as a friend", plain(&persona.name, 100));
                         self.insert(row, false, false, &mut events);
                     }
                 }
@@ -481,14 +481,14 @@ fn normalize_steam(raw: SteamNotificationData) -> Option<Notice> {
         .filter(Value::is_object)
         .unwrap_or_default();
     let (category, title) = match kind {
-        2 => ("gift", "Подарок в Steam"),
-        3 => ("comment", "Новый комментарий"),
-        4 => ("item", "Новые предметы"),
-        5 => ("friend_request", "Заявка в друзья"),
-        8 => ("wishlist", "Список желаемого Steam"),
-        9 => ("trade_offer", "Предложение обмена"),
-        16 => ("family_invite", "Приглашение в семью Steam"),
-        _ => ("general", "Уведомление Steam"),
+        2 => ("gift", "Steam Gift"),
+        3 => ("comment", "New Comment"),
+        4 => ("item", "New Items"),
+        5 => ("friend_request", "Friend Request"),
+        8 => ("wishlist", "Steam Wishlist"),
+        9 => ("trade_offer", "Trade Offer"),
+        16 => ("family_invite", "Steam Family Invite"),
+        _ => ("general", "Steam Notification"),
     };
     // Authentication/confirmation bodies may include sensitive context. Keep
     // these generic and leave the actual confirmation in Steam's own page.
@@ -511,7 +511,7 @@ fn normalize_steam(raw: SteamNotificationData) -> Option<Notice> {
             .map(|value| plain(value, 512))
             .filter(|value| !value.is_empty())
     }
-    .unwrap_or_else(|| "Откройте уведомление в Steam для подробностей".into());
+    .unwrap_or_else(|| "Open the notification in Steam for details".into());
     let appid = number(data.get("appid")).and_then(|value| u32::try_from(value).ok());
     let friend_steamid = [
         "steamid",
