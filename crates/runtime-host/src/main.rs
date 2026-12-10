@@ -30,6 +30,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const AUDITED_RUNTIME: &str = "035722a42c74989fa38c7efe0d735fdb38444e1102c92246652b5d913d019840";
@@ -252,8 +256,7 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         return Err("The current dynamic adapter is audited for arm64 only.".into());
     }
     if matches!(phase.as_str(), "global" | "live") {
-        std::net::TcpListener::bind("127.0.0.1:57343")
-            .map_err(|_| "Steam runtime IPC port is occupied. Close the other client before starting this host; no process was stopped.")?;
+        ensure_ipc_port_available()?;
     }
     let inspection = skinos_runtime_probe::inspect(&runtime)?;
     if inspection.sha256 != AUDITED_RUNTIME {
@@ -616,12 +619,14 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
     let owner_tmp = state.join("runtime-owner.next");
     fs::write(&owner_tmp, format!("{}\n", child.id())).map_err(|e| e.to_string())?;
     fs::rename(owner_tmp, state.join("runtime-owner.pid")).map_err(|e| e.to_string())?;
+    let parent_stdin_closed = Arc::new(AtomicBool::new(false));
     let output_thread = if live {
         let mut input = child.stdin.take().ok_or("Worker input missing")?;
         if let Some((line, _)) = initial_command {
             write!(input, "{line}").map_err(|e| e.to_string())?;
             input.flush().map_err(|e| e.to_string())?;
         }
+        let closed_flag = parent_stdin_closed.clone();
         std::thread::spawn(move || {
             for line in std::io::stdin()
                 .lock()
@@ -636,6 +641,10 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
                     break;
                 }
             }
+            // Drop child stdin explicitly on parent EOF so the sandboxed worker
+            // observes disconnect immediately and runs bounded cleanup.
+            drop(input);
+            closed_flag.store(true, Ordering::SeqCst);
         });
         let output = child.stdout.take().ok_or("Worker output missing")?;
         let log_path = stdout_log.clone();
@@ -658,9 +667,18 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         None
     };
     let mut timed_out = false;
+    let mut parent_closed_since: Option<Instant> = None;
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
+        }
+        if live && parent_stdin_closed.load(Ordering::SeqCst) {
+            let closed_at = parent_closed_since.get_or_insert_with(Instant::now);
+            if closed_at.elapsed() > Duration::from_secs(10) {
+                timed_out = true;
+                let _ = child.kill();
+                break child.wait().map_err(|e| e.to_string())?;
+            }
         }
         if !live && started.elapsed() > Duration::from_secs(15) {
             timed_out = true;
@@ -757,6 +775,28 @@ fn run(args: &[std::ffi::OsString]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Verifies that Valve's fixed local IPC port is free before launching.
+/// Retries briefly on AddrInUse in case a previous worker is finishing teardown.
+fn ensure_ipc_port_available() -> Result<()> {
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        match std::net::TcpListener::bind("127.0.0.1:57343") {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => {
+                return Err(
+                    "Steam runtime IPC port is occupied. Close the other client before starting this host; no process was stopped."
+                        .into(),
+                );
+            }
+        }
+    }
 }
 
 fn directory_listing_ancestors<'a>(
