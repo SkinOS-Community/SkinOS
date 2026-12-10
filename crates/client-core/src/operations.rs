@@ -317,17 +317,70 @@ pub fn installation_directory(appid: u32) -> Result<PathBuf> {
     Ok(skinos_downloader::library::read_appmanifest(&root, appid)?.install_dir)
 }
 
+fn installed_with_roots(
+    appid: u32,
+    steamapps_dir: Option<&Path>,
+    steamapps_manifests: Option<&std::collections::HashSet<u32>>,
+    legacy_dir: Option<&Path>,
+    legacy_apps: Option<&std::collections::HashSet<u32>>,
+) -> Option<skinos_downloader::InstalledGame> {
+    if let Some(root) = steamapps_dir
+        && steamapps_manifests.is_none_or(|known| known.contains(&appid))
+        && let Ok(record) = skinos_downloader::library::read_appmanifest(root, appid)
+    {
+        return Some(record);
+    }
+    if let Some(root) = legacy_dir
+        && legacy_apps.is_none_or(|known| known.contains(&appid))
+        && let Ok(record) = skinos_downloader::read_install(&root.join(appid.to_string()))
+    {
+        return Some(record);
+    }
+    None
+}
+
+fn scan_steamapps_manifests(steamapps_dir: &Path) -> Option<std::collections::HashSet<u32>> {
+    let entries = std::fs::read_dir(steamapps_dir).ok()?;
+    let mut ids = std::collections::HashSet::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if let Some(rest) = name
+            .strip_prefix("appmanifest_")
+            .and_then(|s| s.strip_suffix(".acf"))
+            && let Ok(appid) = rest.parse::<u32>()
+        {
+            ids.insert(appid);
+        }
+    }
+    Some(ids)
+}
+
+fn scan_legacy_apps(legacy_dir: &Path) -> Option<std::collections::HashSet<u32>> {
+    let entries = std::fs::read_dir(legacy_dir).ok()?;
+    let mut ids = std::collections::HashSet::new();
+    for entry in entries.flatten() {
+        if let Some(name) = entry.file_name().to_str()
+            && let Ok(appid) = name.parse::<u32>()
+        {
+            ids.insert(appid);
+        }
+    }
+    Some(ids)
+}
+
 fn installed(game: &Game) -> Option<skinos_downloader::InstalledGame> {
-    settings::load()
-        .ok()
-        .and_then(|s| {
-            skinos_downloader::library::read_appmanifest(&s.steamapps_dir, game.appid).ok()
-        })
-        .or_else(|| {
-            session::data_dir().ok().and_then(|r| {
-                skinos_downloader::read_install(&r.join("games").join(game.appid.to_string())).ok()
-            })
-        })
+    let steamapps_dir = settings::load().ok().map(|s| s.steamapps_dir);
+    let legacy_dir = session::data_dir().ok().map(|r| r.join("games"));
+    installed_with_roots(
+        game.appid,
+        steamapps_dir.as_deref(),
+        None,
+        legacy_dir.as_deref(),
+        None,
+    )
 }
 
 fn is_windows(entry: &crate::model::LaunchEntry) -> bool {
@@ -495,6 +548,10 @@ fn launch_arguments(
 }
 
 pub fn annotate_installed(games: &mut [Game]) {
+    let steamapps_dir = settings::load().ok().map(|s| s.steamapps_dir);
+    let legacy_dir = session::data_dir().ok().map(|r| r.join("games"));
+    let steamapps_manifests = steamapps_dir.as_deref().and_then(scan_steamapps_manifests);
+    let legacy_apps = legacy_dir.as_deref().and_then(scan_legacy_apps);
     for game in games {
         game.windows_supported = game
             .launch
@@ -515,7 +572,13 @@ pub fn annotate_installed(games: &mut [Game]) {
                     .as_deref()
                     .is_some_and(|v| v.split(',').any(|os| os.trim() == "linux"))
             });
-        let record = installed(game);
+        let record = installed_with_roots(
+            game.appid,
+            steamapps_dir.as_deref(),
+            steamapps_manifests.as_ref(),
+            legacy_dir.as_deref(),
+            legacy_apps.as_ref(),
+        );
         game.installed_dir = record
             .as_ref()
             .map(|r| r.install_dir.to_string_lossy().into_owned());

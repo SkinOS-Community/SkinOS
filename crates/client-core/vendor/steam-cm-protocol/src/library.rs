@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    connection::{Connection, ConnectionState},
+    connection::{ConnectionRpc, ConnectionState},
     error::Result,
     friends::ProtocolGame,
     pics::AppCatalogInfo,
@@ -16,7 +16,7 @@ pub struct PlaytimeInfo {
 }
 
 pub async fn get_last_played_times(
-    connection: &Connection,
+    connection: &ConnectionRpc,
     state: &ConnectionState,
 ) -> Result<HashMap<u32, PlaytimeInfo>> {
     let method = ServiceMethod::new("Player.ClientGetLastPlayedTimes#1");

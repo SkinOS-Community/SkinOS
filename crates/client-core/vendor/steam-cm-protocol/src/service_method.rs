@@ -1,7 +1,7 @@
 use prost::Message;
 
 use crate::{
-    connection::{Connection, ConnectionState},
+    connection::{ConnectionRpc, ConnectionState},
     emsg::EMsg,
     error::Result,
     protobuf::CMsgProtoBufHeader,
@@ -21,7 +21,7 @@ impl ServiceMethod {
 }
 
 pub async fn call<Req, Resp>(
-    connection: &Connection,
+    connection: &ConnectionRpc,
     method: &ServiceMethod,
     request: &Req,
 ) -> Result<Resp>
@@ -53,7 +53,7 @@ where
 /// Like `call` but uses `ServiceMethodCallFromClient` with the logged-on session
 /// headers (steamid + client_sessionid). Required for user-scoped service methods.
 pub async fn call_authed<Req, Resp>(
-    connection: &Connection,
+    connection: &ConnectionRpc,
     state: &ConnectionState,
     method: &ServiceMethod,
     request: &Req,
