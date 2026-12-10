@@ -79,6 +79,9 @@ impl InstallControl {
             _ => Ok(()),
         }
     }
+    pub(crate) async fn wait_interrupted(&self) -> InstallInterrupted {
+        self.interrupted().await
+    }
     async fn interrupted(&self) -> InstallInterrupted {
         loop {
             let changed = self.inner.changed.notified();

@@ -14,6 +14,7 @@ pub use regions::{DownloadRegion, download_regions, validate_download_region};
 mod update;
 
 use anyhow::{Context, Result, bail, ensure};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -114,6 +115,55 @@ fn string<'a>(node: &'a KVValue, keys: &[&str]) -> Option<&'a str> {
     at(node, keys).and_then(KVValue::as_str)
 }
 
+fn list_contains_os(oslist: &str, target: &str) -> bool {
+    oslist.split(',').any(|entry| entry.trim() == target)
+}
+
+/// Legacy Windows games (e.g. older Steam titles) often omit `common.oslist`
+/// and launch `config.oslist`. When `common.oslist` is absent or empty, infer
+/// platform support from public default launch entries like `client-core`,
+/// while never treating untagged legacy metadata as macOS.
+fn supports_platform(metadata: &KVValue, platform: InstallPlatform) -> bool {
+    let common_os = string(metadata, &["common", "oslist"])
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(os) = common_os {
+        return list_contains_os(os, platform.os());
+    }
+    let launch_children = at(metadata, &["config", "launch"]).and_then(KVValue::as_nested);
+    let mut has_default_launch = false;
+    if let Some(entries) = launch_children {
+        for (key, entry) in entries {
+            if key.parse::<u32>().is_err() {
+                continue;
+            }
+            let launch_type = string(entry, &["type"]).unwrap_or("");
+            let betakey = string(entry, &["config", "betakey"]).unwrap_or("");
+            if (!launch_type.is_empty() && launch_type != "default") || !betakey.is_empty() {
+                continue;
+            }
+            has_default_launch = true;
+            let entry_os = string(entry, &["config", "oslist"])
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            match platform {
+                InstallPlatform::Macos => {
+                    let osarch = string(entry, &["config", "osarch"]).unwrap_or("");
+                    if osarch != "32" && entry_os.is_some_and(|os| list_contains_os(os, "macos")) {
+                        return true;
+                    }
+                }
+                InstallPlatform::Windows => {
+                    if entry_os.is_none_or(|os| list_contains_os(os, "windows")) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    platform == InstallPlatform::Windows && !has_default_launch
+}
+
 /// Never treat Windows/Linux-only depots as macOS content. Neutral depots are
 /// shared and must be retained. Optional DLC and low-violence replacements are
 /// not part of a default base-game install.
@@ -139,7 +189,7 @@ fn select_depots(appid: u32, root: &KVValue, platform: InstallPlatform) -> Resul
             continue;
         }
         if string(value, &["config", "oslist"])
-            .is_some_and(|os| !os.is_empty() && !os.split(',').any(|v| v.trim() == platform.os()))
+            .is_some_and(|os| !os.is_empty() && !list_contains_os(os, platform.os()))
         {
             continue;
         }
@@ -191,16 +241,51 @@ pub async fn latest_build(
     appid: u32,
     platform: InstallPlatform,
 ) -> Result<String> {
-    let metadata = network::app_info(connection, appid).await?;
-    let (selected, shared) = select_depots(appid, &metadata, platform)?;
-    ensure!(
-        !selected.is_empty() || !shared.is_empty(),
-        "No depots for selected platform"
-    );
-    at(&metadata, &["depots", "branches", "public", "buildid"])
-        .and_then(KVValue::as_u32)
-        .map(|v| v.to_string())
+    let mut builds = latest_builds(connection, &[(appid, platform)]).await?;
+    builds
+        .remove(&appid)
         .context("Steam returned no public build")
+}
+
+/// Fetch the current public build IDs for multiple installed games in batched PICS calls.
+pub async fn latest_builds(
+    connection: &SharedConnection,
+    requests: &[(u32, InstallPlatform)],
+) -> Result<std::collections::HashMap<u32, String>> {
+    if requests.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let appids: Vec<u32> = requests.iter().map(|(appid, _)| *appid).collect();
+    let infos = network::app_infos(connection, &appids).await?;
+    let mut builds = std::collections::HashMap::with_capacity(requests.len());
+    for &(appid, platform) in requests {
+        let metadata = infos
+            .get(&appid)
+            .context("Steam did not return app metadata")?;
+        let (selected, shared) = select_depots(appid, metadata, platform)?;
+        ensure!(
+            !selected.is_empty() || !shared.is_empty(),
+            "No depots for selected platform"
+        );
+        let build = at(metadata, &["depots", "branches", "public", "buildid"])
+            .and_then(KVValue::as_u32)
+            .map(|v| v.to_string())
+            .context("Steam returned no public build")?;
+        builds.insert(appid, build);
+    }
+    Ok(builds)
+}
+
+fn build_download_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(45))
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(std::time::Duration::from_secs(60))
+        .tcp_nodelay(true)
+        .http2_adaptive_window(true)
+        .https_only(true)
+        .build()?)
 }
 
 pub async fn install(
@@ -226,7 +311,7 @@ pub async fn install(
         downloaded_bytes: 0,
         total_bytes: 0,
         progress: None,
-        message: "Получение файлов игры".into(),
+        message: "Fetching game files".into(),
         bytes_per_second: 0.0,
         eta_seconds: None,
         reused_bytes: 0,
@@ -240,36 +325,46 @@ pub async fn install(
     let metadata = control
         .run(network::app_info(&connection, request.appid))
         .await?;
-    let os = string(&metadata, &["common", "oslist"]).unwrap_or("");
     ensure!(
-        os.split(',').any(|s| s.trim() == request.platform.os()),
-        "У игры нет версии для выбранной платформы"
+        supports_platform(&metadata, request.platform),
+        "This game has no version for the selected platform"
     );
     let build_id = at(&metadata, &["depots", "branches", "public", "buildid"])
         .and_then(KVValue::as_u32)
         .unwrap_or(0)
         .to_string();
     let (mut selections, shared) = select_depots(request.appid, &metadata, request.platform)?;
-    for (depot_id, source_appid) in shared {
-        let source = control
-            .run(network::app_info(&connection, source_appid))
-            .await?;
-        let key = depot_id.to_string();
-        let id = string(&source, &["depots", &key, "manifests", "public", "gid"])
-            .or_else(|| string(&source, &["depots", &key, "manifests", "public"]))
-            .context("Shared depot has no public manifest")?
-            .parse()?;
-        selections.push(DepotSelection {
-            depot_id,
-            manifest_id: id,
-            source_appid,
-        });
+    if !shared.is_empty() {
+        let mut shared_streams = futures_util::stream::iter(shared)
+            .map(|(depot_id, source_appid)| {
+                let connection = Arc::clone(&connection);
+                let control = control.clone();
+                async move {
+                    let source = control
+                        .run(network::app_info(&connection, source_appid))
+                        .await?;
+                    let key = depot_id.to_string();
+                    let id = string(&source, &["depots", &key, "manifests", "public", "gid"])
+                        .or_else(|| string(&source, &["depots", &key, "manifests", "public"]))
+                        .context("Shared depot has no public manifest")?
+                        .parse()?;
+                    Ok::<_, anyhow::Error>(DepotSelection {
+                        depot_id,
+                        manifest_id: id,
+                        source_appid,
+                    })
+                }
+            })
+            .buffer_unordered(4);
+        while let Some(item) = futures_util::StreamExt::next(&mut shared_streams).await {
+            selections.push(item?);
+        }
     }
     selections.sort_by_key(|d| d.depot_id);
     selections.dedup_by_key(|d| d.depot_id);
     ensure!(
         !selections.is_empty(),
-        "Не найдены доступные файлы игры для выбранной платформы"
+        "No game files found for the selected platform"
     );
 
     let parent = request
@@ -321,7 +416,7 @@ pub async fn install(
             record
                 .platform
                 .is_none_or(|installed| installed == request.platform),
-            "Установлена другая версия игры. Сначала удалите её с устройства"
+            "A different version of this game is installed. Uninstall it first"
         );
     }
 
@@ -333,31 +428,41 @@ pub async fn install(
         "Staging destination cannot be a symlink"
     );
     tokio::fs::create_dir_all(&staging).await?;
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .timeout(std::time::Duration::from_secs(90))
-        .https_only(true)
-        .build()?;
-    let servers = control
-        .run(network::servers(
-            &connection,
-            request.appid,
-            request.download_region_id,
-        ))
-        .await?;
-    let mut depots = Vec::new();
-    for selection in &selections {
-        checkpoint(&control)?;
-        let depot = control
-            .run(network::prepare_depot(
+    let client = build_download_client()?;
+    let servers = Arc::new(
+        control
+            .run(network::servers(
                 &connection,
-                &client,
-                &servers,
-                selection,
+                request.appid,
+                request.download_region_id,
             ))
-            .await?;
-        depots.push(depot);
-    }
+            .await?,
+    );
+    let mut prepared = futures_util::stream::iter(selections.clone().into_iter().enumerate())
+        .map(|(idx, selection)| {
+            let connection = Arc::clone(&connection);
+            let client = client.clone();
+            let servers = Arc::clone(&servers);
+            let control = control.clone();
+            async move {
+                let depot = control
+                    .run(network::prepare_depot(
+                        &connection,
+                        &client,
+                        &servers,
+                        &selection,
+                    ))
+                    .await?;
+                Ok::<_, anyhow::Error>((idx, depot))
+            }
+        })
+        .buffer_unordered(4)
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+    prepared.sort_by_key(|(idx, _)| *idx);
+    let mut depots: Vec<_> = prepared.into_iter().map(|(_, depot)| depot).collect();
     content::resolve_depot_overlays(&mut depots)?;
     let total = depots
         .iter()
@@ -381,7 +486,7 @@ pub async fn install(
         total_chunks,
         on_progress.clone(),
     );
-    verifying.emit("Проверка существующих файлов", true);
+    verifying.emit("Verifying existing files", true);
     let plan_root = staging.clone();
     let plan_installed = destination.clone();
     let plan_depots = depots.clone();
@@ -407,28 +512,26 @@ pub async fn install(
     );
     meter.total_files = total_files;
     meter.total_chunks = total_chunks;
-    meter.emit("downloading", "Загрузка файлов", false);
+    meter.emit("downloading", "Downloading files", false);
     let progress = Arc::new(std::sync::Mutex::new(meter));
     for symlinks_only in [false, true] {
-        for (index, depot) in depots.iter().enumerate() {
-            checkpoint(&control)?;
-            content::write_depot(
-                &client,
-                depot,
-                &staging,
-                &control,
-                &progress,
-                symlinks_only,
-                &plan.depots[index],
-            )
-            .await?;
-        }
+        checkpoint(&control)?;
+        content::download_depots(
+            &client,
+            &depots,
+            &plan.depots,
+            &staging,
+            &control,
+            &progress,
+            symlinks_only,
+        )
+        .await?;
     }
     checkpoint(&control)?;
     progress
         .lock()
         .unwrap()
-        .emit("installing", "Установка обновлённых файлов", false);
+        .emit("installing", "Installing updated files", false);
     let finish_root = staging.clone();
     let finish_installed = destination.clone();
     let finish_depots = depots.clone();
@@ -519,9 +622,9 @@ pub async fn install(
     progress.lock().unwrap().emit(
         "complete",
         if had_previous {
-            "Игра обновлена"
+            "Game updated"
         } else {
-            "Игра установлена"
+            "Game installed"
         },
         true,
     );
@@ -656,6 +759,72 @@ mod tests {
             _ => panic!("unsupported PICS fixture value"),
         }
     }
+    #[test]
+    fn legacy_windows_app_without_common_oslist_supports_windows_and_rejects_macos() {
+        let legacy_windows = obj(vec![
+            ("common", obj(vec![("name", s("Insaniquarium! Deluxe"))])),
+            (
+                "config",
+                obj(vec![(
+                    "launch",
+                    obj(vec![(
+                        "0",
+                        obj(vec![("executable", s("Insaniquarium.exe"))]),
+                    )]),
+                )]),
+            ),
+            (
+                "depots",
+                obj(vec![(
+                    "3321",
+                    obj(vec![(
+                        "manifests",
+                        obj(vec![(
+                            "public",
+                            obj(vec![("gid", s("4977529675831131285"))]),
+                        )]),
+                    )]),
+                )]),
+            ),
+        ]);
+        assert!(supports_platform(&legacy_windows, InstallPlatform::Windows));
+        assert!(!supports_platform(&legacy_windows, InstallPlatform::Macos));
+        let (selected, _) = select_depots(3320, &legacy_windows, InstallPlatform::Windows).unwrap();
+        assert_eq!(
+            selected.iter().map(|d| d.depot_id).collect::<Vec<_>>(),
+            vec![3321]
+        );
+
+        let mac_only_launch = obj(vec![
+            ("common", obj(vec![("name", s("Mac Only"))])),
+            (
+                "config",
+                obj(vec![(
+                    "launch",
+                    obj(vec![(
+                        "0",
+                        obj(vec![
+                            ("executable", s("Game.app")),
+                            ("config", obj(vec![("oslist", s("macos"))])),
+                        ]),
+                    )]),
+                )]),
+            ),
+        ]);
+        assert!(!supports_platform(
+            &mac_only_launch,
+            InstallPlatform::Windows
+        ));
+        assert!(supports_platform(&mac_only_launch, InstallPlatform::Macos));
+
+        let explicit_common = obj(vec![("common", obj(vec![("oslist", s("macos, linux"))]))]);
+        assert!(!supports_platform(
+            &explicit_common,
+            InstallPlatform::Windows
+        ));
+        assert!(supports_platform(&explicit_common, InstallPlatform::Macos));
+    }
+
     #[test]
     fn mac_selection_retains_shared_content_and_excludes_other_os_and_dlc() {
         let depot = |os: &str| {
@@ -811,6 +980,7 @@ mod tests {
             }
         }
     }
+
     #[test]
     fn rejects_escaping_paths_and_existing_symlink_parents() {
         for path in ["../save", "/etc/file", "a/../../file", "", "a\0b"] {
@@ -840,7 +1010,7 @@ mod tests {
         let depot = network::PreparedDepot {
             depot_id: 1,
             key: [0; 32],
-            servers: vec![],
+            pool: Arc::new(network::ServerPool::new(vec![])),
             metadata: Default::default(),
             files: vec![proto::FileMapping {
                 filename: Some("needed/file".into()),
