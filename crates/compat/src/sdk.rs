@@ -39,24 +39,24 @@ impl Architecture {
 /// Read only the DOS/PE headers; the size of the installed game is irrelevant.
 pub(crate) fn architecture(path: &Path) -> Result<Architecture, String> {
     let mut file =
-        File::open(path).map_err(|e| format!("Не удалось прочитать {}: {e}", path.display()))?;
+        File::open(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
     let mut dos = [0u8; 64];
     file.read_exact(&mut dos)
-        .map_err(|_| "Повреждён DOS-заголовок Windows-файла")?;
+        .map_err(|_| "Corrupted Windows DOS header")?;
     if &dos[..2] != b"MZ" {
-        return Err("Исполняемый файл не имеет Windows PE-заголовка".into());
+        return Err("Executable does not have a Windows PE header".into());
     }
     let offset = u32::from_le_bytes(dos[60..64].try_into().unwrap()) as u64;
     if !(64..=16 * 1024 * 1024).contains(&offset) {
-        return Err("Некорректный адрес PE-заголовка".into());
+        return Err("Invalid PE header offset".into());
     }
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| e.to_string())?;
     let mut pe = [0u8; 26];
     file.read_exact(&mut pe)
-        .map_err(|_| "Неполный PE-заголовок Windows-файла")?;
+        .map_err(|_| "Incomplete Windows PE header")?;
     if &pe[..4] != b"PE\0\0" || u16::from_le_bytes([pe[20], pe[21]]) < 2 {
-        return Err("Повреждён PE-заголовок Windows-файла".into());
+        return Err("Corrupted Windows PE header".into());
     }
     match (
         u16::from_le_bytes([pe[4], pe[5]]),
@@ -65,7 +65,7 @@ pub(crate) fn architecture(path: &Path) -> Result<Architecture, String> {
         (0x14c, 0x10b) => Ok(Architecture::X86),
         (0x8664, 0x20b) => Ok(Architecture::X64),
         (machine, _) => Err(format!(
-            "Windows-архитектура 0x{machine:04x} пока не поддерживается"
+            "Windows architecture 0x{machine:04x} is not supported yet"
         )),
     }
 }
@@ -81,12 +81,12 @@ pub(crate) fn select(install: &Path, executable: &Path) -> Result<Selection, Str
     let install = install.canonicalize().map_err(|e| e.to_string())?;
     let executable = executable.canonicalize().map_err(|e| e.to_string())?;
     if !executable.starts_with(&install) {
-        return Err("Исполняемый файл находится вне каталога игры".into());
+        return Err("Executable is outside the game directory".into());
     }
     let arch = architecture(&executable)?;
     let parent = executable
         .parent()
-        .ok_or("У исполняемого файла нет каталога")?;
+        .ok_or("Executable has no parent directory")?;
     let mut directories = vec![
         parent.to_path_buf(),
         install.clone(),
@@ -119,7 +119,7 @@ pub(crate) fn select(install: &Path, executable: &Path) -> Result<Selection, Str
         }
         let path = candidate.canonicalize().map_err(|e| e.to_string())?;
         if !path.starts_with(&install) {
-            return Err("Steam API находится вне выбранной установки игры".into());
+            return Err("Steam API is outside the selected game installation".into());
         }
         match architecture(&path) {
             Ok(actual) if actual == arch => {
@@ -133,7 +133,7 @@ pub(crate) fn select(install: &Path, executable: &Path) -> Result<Selection, Str
     }
     if let Some(path) = invalid {
         return Err(format!(
-            "Steam API не соответствует архитектуре игры {}: {}",
+            "Steam API does not match game architecture {}: {}",
             arch.label(),
             path.display()
         ));

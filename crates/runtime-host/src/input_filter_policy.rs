@@ -36,8 +36,7 @@ pub fn for_device(device: &Device, live: &[Device]) -> Result<BTreeMap<String, S
     }
     if device.vendor_id == 0 || device.product_id == 0 {
         return Err(
-            "Контроллер не сообщил VID/PID: безопасно отключить дублирующий ввод пока невозможно"
-                .into(),
+            "Controller did not report VID/PID: cannot safely disable duplicate input yet".into(),
         );
     }
     if live.iter().any(|candidate| {
@@ -46,7 +45,10 @@ pub fn for_device(device: &Device, live: &[Device]) -> Result<BTreeMap<String, S
             && candidate.vendor_id == device.vendor_id
             && candidate.product_id == device.product_id
     }) {
-        return Err("Несколько устройств имеют одинаковый VID/PID; избирательный фильтр Steam Input недоступен".into());
+        return Err(
+            "Multiple devices share the same VID/PID; selective Steam Input filter is unavailable"
+                .into(),
+        );
     }
     let mut result = for_empty();
     result.insert("NOTPROTON_RAW_CONTROLLERS".into(), "0".into());

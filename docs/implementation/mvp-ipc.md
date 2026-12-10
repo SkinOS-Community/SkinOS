@@ -56,7 +56,7 @@ Successful controls emit a `download_queue` snapshot with the control request's 
       "total_files": 10,
       "chunks_completed": 6,
       "total_chunks": 20,
-      "message": "Загрузка файлов",
+      "message": "Downloading files",
       "error": null,
       "remove_requested": false
     }

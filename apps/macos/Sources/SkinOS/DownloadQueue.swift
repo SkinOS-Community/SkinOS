@@ -53,7 +53,7 @@ extension AppModel {
     }
     var queuedDownloads: [GameDownload] { orderedDownloads.filter { $0.phase == "queued" } }
     var runningDownloadCount: Int { downloads.values.filter(\.isRunning).count }
-    var downloadSpeed: String { GameDownload.bytes(Int64(min(downloads.values.filter { $0.phase == "downloading" }.reduce(0) { $0 + ($1.bytesPerSecond.isFinite ? max(0, $1.bytesPerSecond) : 0) }, Double(Int64.max - 1024)))) + "/с" }
+    var downloadSpeed: String { GameDownload.bytes(Int64(min(downloads.values.filter { $0.phase == "downloading" }.reduce(0) { $0 + ($1.bytesPerSecond.isFinite ? max(0, $1.bytesPerSecond) : 0) }, Double(Int64.max - 1024)))) + "/s" }
 
     func resetDownloadQueue() {
         downloads = [:]; downloadOrder = []; downloadQueueReady = false; downloadQueueLoading = false
@@ -69,7 +69,7 @@ extension AppModel {
         if let id = send("get_download_queue") { downloadQueueRequests.insert(id) }
         else {
             downloadQueueLoading = false
-            downloadQueueError = "Нет соединения с SkinOS Core. Перезапустите приложение."
+            downloadQueueError = "No connection to SkinOS Core. Restart the app."
         }
     }
 
@@ -112,13 +112,13 @@ extension AppModel {
             acknowledgeDownloadRequest(requestID)
             guard let revision = (payload["revision"] as? NSNumber)?.int64Value,
                   revision >= 0, let rows = payload["items"] as? [[String: Any]] else {
-                downloadQueueError = "Получена некорректная очередь загрузок. Обновите её."
+                downloadQueueError = "Received an invalid download queue. Refresh it."
                 return true
             }
             guard revision >= downloadQueueRevision else { return true }
             let items = rows.compactMap(GameDownload.init(queueJSON:))
             guard items.count == rows.count, Set(items.map(\.id)).count == items.count else {
-                downloadQueueError = "Получена некорректная очередь загрузок. Обновите её."
+                downloadQueueError = "Received an invalid download queue. Refresh it."
                 return true
             }
             if refreshing { downloadQueueError = nil }
@@ -143,7 +143,7 @@ extension AppModel {
         if event == "error", let requestID {
             guard downloadControlRequests[requestID] != nil || downloadQueueRequests.contains(requestID) || downloadLimitRequests.contains(requestID) else { return false }
             acknowledgeDownloadRequest(requestID)
-            downloadQueueError = payload["message"] as? String ?? "Не удалось изменить очередь загрузок."
+            downloadQueueError = payload["message"] as? String ?? "Failed to update download queue."
             return true
         }
         return false

@@ -24,17 +24,17 @@ struct UninstallPlan: Equatable {
     var confirmationText: String {
         var paragraphs: [String] = []
         if sharedAppIDs.isEmpty {
-            paragraphs.append("Будут безвозвратно удалены файлы игры, включая моды и сохранения внутри её папок:\n" + ([installDirectory] + additionalInstallDirectories).joined(separator: "\n"))
+            paragraphs.append("Game files, including mods and saves inside its folders, will be permanently deleted:\n" + ([installDirectory] + additionalInstallDirectories).joined(separator: "\n"))
         } else {
-            paragraphs.append("Общая папка нужна другим играм и останется. Будет удалена запись установки этой игры и её незавершённая загрузка.")
-            paragraphs.append("Общая папка останется:\n\(installDirectory)")
+            paragraphs.append("The shared folder is needed by other games and will be kept. Only this game's installation record and unfinished download will be removed.")
+            paragraphs.append("Shared folder kept:\n\(installDirectory)")
             if !additionalInstallDirectories.isEmpty {
-                paragraphs.append("Также будут безвозвратно удалены старые копии игры, включая файлы внутри:\n" + additionalInstallDirectories.joined(separator: "\n"))
+                paragraphs.append("Old copies of the game, including files inside them, will also be permanently deleted:\n" + additionalInstallDirectories.joined(separator: "\n"))
             }
         }
-        if !partialDirectories.isEmpty { paragraphs.append("Незавершённая загрузка будет удалена:\n" + partialDirectories.joined(separator: "\n")) }
-        paragraphs.append("Объём удаляемых файлов: \(GameDownload.bytes(removeBytes))")
-        paragraphs.append("Сохранения вне удаляемых папок и среды CrossOver останутся. Игру можно установить снова из библиотеки.")
+        if !partialDirectories.isEmpty { paragraphs.append("Unfinished download will be deleted:\n" + partialDirectories.joined(separator: "\n")) }
+        paragraphs.append("Size to be removed: \(GameDownload.bytes(removeBytes))")
+        paragraphs.append("Saves outside the deleted folders and CrossOver environments will remain. You can reinstall the game from your library.")
         return paragraphs.joined(separator: "\n\n")
     }
 }
@@ -76,17 +76,17 @@ extension AppModel {
         if event == "uninstall_plan" || (event == "error" && uninstallPlanRequests[requestID] != nil) {
             guard let appID = uninstallPlanRequests.removeValue(forKey: requestID) else { return true }
             loadingUninstallPlans.remove(appID)
-            if event == "error" { errorMessage = payload["message"] as? String ?? "Не удалось подготовить удаление игры." }
+            if event == "error" { errorMessage = payload["message"] as? String ?? "Failed to prepare game uninstall." }
             else if let plan = UninstallPlan(json: payload, requestID: requestID), plan.appID == appID {
                 uninstallPlans[appID] = plan
-            } else { errorMessage = "Не удалось проверить список удаляемых файлов. Повторите подготовку удаления." }
+            } else { errorMessage = "Could not verify the list of files to remove. Try preparing uninstall again." }
             return true
         }
         guard ["game_uninstalled", "operation_complete", "error"].contains(event),
               let appID = uninstallRequests[requestID] else { return event == "game_uninstalled" }
         if event == "game_uninstalled" {
             guard payload["appid"] as? Int == appID else {
-                errorMessage = "Не удалось подтвердить удаление выбранной игры. Обновите библиотеку."
+                errorMessage = "Could not confirm removal of the selected game. Refresh your library."
                 uninstallingGames.remove(appID)
                 uninstallRequests.removeValue(forKey: requestID)
                 return true
@@ -101,12 +101,12 @@ extension AppModel {
             launchPhases.removeValue(forKey: appID)
             launchStates.removeValue(forKey: appID)
             uninstallNotices[appID] = payload["shared_directory_retained"] as? Bool == true
-                ? "Игра удалена из установленных. Общая папка сохранена для других игр."
-                : "Игра удалена с устройства"
+                ? "Game uninstalled. The shared folder was kept for other games."
+                : "Game removed from this device"
         } else {
             uninstallingGames.remove(appID)
             uninstallRequests.removeValue(forKey: requestID)
-            if event == "error" { errorMessage = payload["message"] as? String ?? "Не удалось удалить игру с устройства." }
+            if event == "error" { errorMessage = payload["message"] as? String ?? "Failed to uninstall game from this device." }
         }
         return true
     }
@@ -128,22 +128,22 @@ struct GameUninstallButton: View {
                 Button(role: .destructive) { requestedPlanID = model.requestUninstallPlan(for: currentGame) } label: {
                     HStack(spacing: 7) {
                         if deleting || preparing { ProgressView().controlSize(.mini) }
-                        Label(deleting ? "Удаляем с устройства…" : preparing ? "Подготовка удаления…" : "Удалить с устройства", systemImage: "trash")
+                        Label(deleting ? "Uninstalling…" : preparing ? "Preparing uninstall…" : "Uninstall", systemImage: "trash")
                     }.font(.system(size: 11))
                 }.buttonStyle(.bordered).disabled(!model.canUninstall(currentGame))
-                    .help(model.launchIsActive(currentGame) ? "Сначала завершите игру" : model.downloads[game.id]?.isActive == true ? "Сначала уберите загрузку из очереди" : "Удалить установленные файлы игры")
-                    .alert("Удалить «\(currentGame.name)» с устройства?", isPresented: $showingConfirmation) {
-                        Button("Отмена", role: .cancel) { confirmationPlan = nil }
-                        Button("Удалить безвозвратно", role: .destructive) {
+                    .help(model.launchIsActive(currentGame) ? "Close the game first" : model.downloads[game.id]?.isActive == true ? "Remove the download from the queue first" : "Remove installed game files")
+                    .alert("Uninstall \"\(currentGame.name)\"?", isPresented: $showingConfirmation) {
+                        Button("Cancel", role: .cancel) { confirmationPlan = nil }
+                        Button("Delete Permanently", role: .destructive) {
                             if let plan = confirmationPlan { model.uninstall(currentGame, plan: plan) }
                             confirmationPlan = nil
                         }
                     } message: {
-                        Text(confirmationPlan?.confirmationText ?? "Не удалось получить список файлов.")
+                        Text(confirmationPlan?.confirmationText ?? "Could not retrieve the file list.")
                     }
             }
             if currentGame.isInstalled, model.downloads[game.id]?.isActive == true {
-                Text("Сначала уберите загрузку из очереди.").font(.system(size: 10)).foregroundStyle(Theme.muted)
+                Text("Remove the download from the queue first.").font(.system(size: 10)).foregroundStyle(Theme.muted)
             }
             if let notice = model.uninstallNotices[game.id] {
                 Text(notice).font(.system(size: 10)).foregroundStyle(Theme.muted)

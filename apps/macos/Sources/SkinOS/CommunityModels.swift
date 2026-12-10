@@ -6,11 +6,11 @@ enum Presence: String, CaseIterable, Identifiable {
     var id: Self { self }
     var title: String {
         switch self {
-        case .invisible: return "Невидимка"
-        case .online: return "В сети"
-        case .away: return "Нет на месте"
-        case .busy: return "Не беспокоить"
-        case .offline: return "Не в сети"
+        case .invisible: return "Invisible"
+        case .online: return "Online"
+        case .away: return "Away"
+        case .busy: return "Do Not Disturb"
+        case .offline: return "Offline"
         }
     }
 }
@@ -33,7 +33,7 @@ struct SteamFriend: Identifiable, Equatable {
     }
     var status: String {
         if let gameName, !gameName.isEmpty { return gameName }
-        if let gameID, gameID != 0 { return "В игре" }
+        if let gameID, gameID != 0 { return "In-Game" }
         return state.title
     }
     var inGame: Bool { (gameID ?? 0) != 0 || !(gameName ?? "").isEmpty }
@@ -264,7 +264,7 @@ extension AppModel {
             guard let expires = (payload["expires_at"] as? NSNumber)?.doubleValue, expires > now + 60,
                   let rows = payload["cookies"] as? [[String: Any]], rows.count == 6 else {
                 webSessionLoading = !webSessionRequests.isEmpty
-                webSessionError = "Steam вернул неполную веб-сессию. Повторите подключение."
+                webSessionError = "Steam returned an incomplete web session. Try connecting again."
                 return true
             }
             var cookies: [HTTPCookie] = []
@@ -280,7 +280,7 @@ extension AppModel {
             }
             guard Set(cookies.map { $0.domain + "/" + $0.name }).count == 6 else {
                 webSessionLoading = !webSessionRequests.isEmpty
-                webSessionError = "Не удалось проверить веб-сессию Steam. Повторите подключение."
+                webSessionError = "Failed to verify Steam web session. Try connecting again."
                 return true
             }
             webCookies = cookies
@@ -291,7 +291,7 @@ extension AppModel {
             return true
         case "error":
             guard let requestID else { return false }
-            let message = payload["message"] as? String ?? "Не удалось выполнить запрос."
+            let message = payload["message"] as? String ?? "Request failed."
             if let appID = detailRequests.removeValue(forKey: requestID) { detailsLoading.remove(appID); detailsErrors[appID] = message; return true }
             if webSessionRequests.removeValue(forKey: requestID) != nil { webSessionLoading = !webSessionRequests.isEmpty; webSessionError = message; return true }
             if let request = socialRequests.removeValue(forKey: requestID) {

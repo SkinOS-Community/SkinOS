@@ -53,7 +53,7 @@ extension AppModel {
     func openNotification(owner: String, target: NotificationTarget) {
         guard account?.id == owner else {
             notificationRouteWaiting = (owner, target)
-            if account != nil { errorMessage = "Это уведомление другого Steam-аккаунта. Переключитесь на нужный аккаунт, чтобы открыть его." }
+            if account != nil { errorMessage = "This notification belongs to another Steam account. Switch accounts to open it." }
             return
         }
         switch target {
@@ -93,7 +93,7 @@ extension AppModel {
         if let id = send("get_notifications") { notificationRequests.insert(id) }
         else {
             noticesLoading = false
-            noticesError = "Нет соединения с SkinOS Core. Перезапустите приложение."
+            noticesError = "No connection to SkinOS Core. Restart the app."
         }
     }
 
@@ -103,7 +103,7 @@ extension AppModel {
             switch payload["state"] as? String {
             case "ready": break // Service availability does not refresh the displayed snapshot.
             case "unavailable", "degraded":
-                noticesError = payload["message"] as? String ?? payload["error"] as? String ?? "Уведомления Steam временно недоступны."
+                noticesError = payload["message"] as? String ?? payload["error"] as? String ?? "Steam notifications are temporarily unavailable."
             default: break
             }
             return true
@@ -116,7 +116,7 @@ extension AppModel {
             if notificationError, requestID != nil, !matchingRequest { return true }
             if notificationError || matchingRequest {
                 noticesLoading = false
-                noticesError = payload["message"] as? String ?? "Не удалось загрузить уведомления Steam."
+                noticesError = payload["message"] as? String ?? "Failed to load Steam notifications."
                 return true
             }
         }
@@ -126,12 +126,12 @@ extension AppModel {
             if let requestID { notificationRequests.remove(requestID) }
             noticesLoading = false
             guard let rows = payload["notifications"] as? [[String: Any]] else {
-                noticesError = "Получен некорректный список уведомлений. Обновите его."
+                noticesError = "Received an invalid notification list. Refresh it."
                 return true
             }
             let notices = rows.compactMap { makeSteamNotice($0, owner: owner) }
             guard notices.count == rows.count, Set(notices.map(\.id)).count == notices.count else {
-                noticesError = "Получен некорректный список уведомлений. Обновите его."
+                noticesError = "Received an invalid notification list. Refresh it."
                 return true
             }
             // The backend snapshot is authoritative, including withdrawn requests.
@@ -178,9 +178,9 @@ extension AppModel {
 
     func notifyLaunchFailure(_ appID: Int) {
         guard let account, let attempt = launchNotificationIDs[appID] else { return }
-        let name = games.first { $0.id == appID }?.name ?? "Игра \(appID)"
+        let name = games.first { $0.id == appID }?.name ?? "Game \(appID)"
         let notice = ClientNotice(id: "launch-\(attempt)-failed", owner: account.id, kind: .game,
-            title: "Не удалось запустить: \(name)", body: "Откройте журнал запуска в карточке игры, чтобы посмотреть подробности.",
+            title: "Failed to launch: \(name)", body: "Open the launch log on the game card to view details.",
             target: .game(appID), timestamp: Date())
         mergeNotice(notice); notifications.post(notice)
     }
@@ -189,10 +189,10 @@ extension AppModel {
         guard downloadQueueReady, let account else { return }
         for item in items where item.complete || item.failed {
             guard let old = previous[item.id], old.isActive, old.phase != item.phase else { continue }
-            let name = games.first { $0.id == item.id }?.name ?? "Игра \(item.id)"
+            let name = games.first { $0.id == item.id }?.name ?? "Game \(item.id)"
             let notice = ClientNotice(id: "download-\(item.id)-\(revision)", owner: account.id, kind: .download,
-                title: item.complete ? "\(item.isUpdate ? "Обновление готово" : "Установка завершена"): \(name)" : "Загрузка прервана: \(name)",
-                body: item.complete ? "Можно запускать игру из библиотеки SkinOS." : "Откройте загрузки, чтобы посмотреть причину и повторить попытку.",
+                title: item.complete ? "\(item.isUpdate ? "Update ready" : "Installation complete"): \(name)" : "Download interrupted: \(name)",
+                body: item.complete ? "You can launch the game from your SkinOS library." : "Open Downloads to inspect the cause and retry.",
                 target: .download(item.id), timestamp: Date())
             mergeNotice(notice); notifications.post(notice)
         }

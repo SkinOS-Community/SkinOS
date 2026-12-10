@@ -13,15 +13,15 @@ struct SteamInputDevice: Identifiable, Equatable {
 
     var bindingRevisionDescription: String {
         guard bindingRevisionAvailable, let major = bindingMajor, let minor = bindingMinor else {
-            return "Ревизия не предоставлена"
+            return "Revision not provided"
         }
-        return "Ревизия раскладки API: \(major).\(minor)"
+        return "API binding revision: \(major).\(minor)"
     }
 
     var mappingDescription: String {
         if routeObserved, let slot = xinputSlot { return "Steam Input → XInput \(slot + 1)" }
-        if let gamepadIndex { return "Индекс геймпада: \(gamepadIndex + 1) · XInput не подтверждён" }
-        return "Сопоставление с XInput не обнаружено"
+        if let gamepadIndex { return "Gamepad index: \(gamepadIndex + 1) · XInput not confirmed" }
+        return "No XInput mapping observed"
     }
 }
 
@@ -87,8 +87,8 @@ struct SteamInputReport: Equatable {
     }
 
     var controllerDescription: String {
-        if fixture { return "Тестовые данные · контроллеров: \(maxControllers)" }
-        return maxControllers == 0 ? "Контроллеры не подключены" : "Во время проверки найдено: \(maxControllers)"
+        if fixture { return "Fixture data · controllers: \(maxControllers)" }
+        return maxControllers == 0 ? "No controllers connected" : "Controllers found during check: \(maxControllers)"
     }
 }
 
@@ -115,7 +115,7 @@ struct SteamInputRequest {
 extension AppModel {
     var steamInputBusy: Bool { !steamInputRequests.isEmpty }
     var anyGameActive: Bool {
-        launchPhases.values.contains { ["authenticating", "authenticated", "starting", "running", "stopping", "finishing"].contains($0) }
+        launchPhases.values.contains { ["authenticating", "authenticated", "syncing", "cloud_conflict", "starting", "running", "stopping", "finishing"].contains($0) }
     }
 
     func supportsSteamInputDiagnostic(_ game: SteamGame) -> Bool {
@@ -125,13 +125,13 @@ extension AppModel {
     }
 
     func steamInputBlockReason(for game: SteamGame) -> String? {
-        if !coreReady || !steamConnected || account == nil { return "Для проверки подключитесь к Steam." }
-        if !supportsSteamInputDiagnostic(game) { return "Проверка доступна для установленной Windows-игры через NotProton." }
-        if loadingGameSettings.contains(game.id) { return "Загружаем настройки игры…" }
-        if launchPhases.values.contains("finishing") { return "Дождитесь завершения игрового сеанса." }
-        if anyGameActive { return "Закройте запущенную игру перед проверкой." }
-        if steamInputBusy { return "Дождитесь завершения текущей проверки." }
-        if uninstallingGames.contains(game.id) || downloads[game.id]?.isActive == true { return "Дождитесь завершения операции с файлами игры." }
+        if !coreReady || !steamConnected || account == nil { return "Connect to Steam before running this check." }
+        if !supportsSteamInputDiagnostic(game) { return "This check is available for a Windows game installed via NotProton." }
+        if loadingGameSettings.contains(game.id) { return "Loading game settings…" }
+        if launchPhases.values.contains("finishing") { return "Wait for the game session to finish." }
+        if anyGameActive { return "Close the running game before checking." }
+        if steamInputBusy { return "Wait for the current check to finish." }
+        if uninstallingGames.contains(game.id) || downloads[game.id]?.isActive == true { return "Wait for the game file operation to finish." }
         return nil
     }
 
@@ -156,7 +156,7 @@ extension AppModel {
             guard var request = steamInputRequests[id], appID == nil || request.appID == appID else { continue }
             request.invalidated = true
             steamInputRequests[id] = request
-            steamInputErrors[request.appID] = "Настройки изменились. Требуется новая проверка Steam Input."
+            steamInputErrors[request.appID] = "Settings changed. A new Steam Input check is required."
         }
     }
 
@@ -164,11 +164,11 @@ extension AppModel {
         guard steamInputBlockReason(for: game) == nil, let account else { return }
         steamInputErrors[game.id] = nil
         steamInputReports[game.id] = nil
-        steamInputMessages[game.id] = "Подготовка проверки…"
+        steamInputMessages[game.id] = "Preparing check…"
         if let id = send("diagnose_input", payload: ["appid": game.id]) {
             steamInputRequests[id] = SteamInputRequest(appID: game.id, accountID: account.id, environment: steamInputEnvironment(for: game.id))
         } else {
-            steamInputErrors[game.id] = "Нет соединения с SkinOS Core. Повторите после подключения."
+            steamInputErrors[game.id] = "No connection to SkinOS Core. Try again once connected."
             steamInputMessages[game.id] = nil
         }
     }
@@ -183,7 +183,7 @@ extension AppModel {
     func steamInputConnectionLost() {
         steamInputFeedbackErrors = [:]
         for request in steamInputRequests.values {
-            steamInputErrors[request.appID] = "Соединение с SkinOS Core прервано. Повторите проверку после перезапуска."
+            steamInputErrors[request.appID] = "Connection to SkinOS Core was lost. Retry the check after restarting."
             steamInputMessages[request.appID] = nil
         }
         for id in steamInputRequests.keys { requestCommands.removeValue(forKey: id) }
@@ -197,7 +197,7 @@ extension AppModel {
                   let owner = account?.id, payload["steamid"] as? String == owner else { return true }
             switch payload["state"] as? String {
             case "failed":
-                steamInputFeedbackErrors[appID] = "Вибрация недоступна. Подробности смотрите в журнале запуска."
+                steamInputFeedbackErrors[appID] = "Rumble is unavailable. See the launch log for details."
             case "ready", "reconnected":
                 steamInputFeedbackErrors[appID] = nil
             default: break
@@ -210,7 +210,7 @@ extension AppModel {
            payload["appid"] as? Int == appID, let owner = account?.id,
            payload["steamid"] as? String == owner {
             if payload["state"] as? String == "failed" {
-                let message = payload["message"] as? String ?? "Steam Input отключён. Игра продолжает работать."
+                let message = payload["message"] as? String ?? "Steam Input disabled. Game continues running."
                 steamInputErrors[appID] = message
                 steamInputMessages[appID] = nil
                 errorMessage = "Steam Input: \(message)"
@@ -238,7 +238,7 @@ extension AppModel {
         if isInputEvent {
             guard !request.invalidated, request.environment == steamInputEnvironment(for: appID) else {
                 steamInputReports[appID] = nil
-                steamInputErrors[appID] = "Настройки изменились. Требуется новая проверка Steam Input."
+                steamInputErrors[appID] = "Settings changed. A new Steam Input check is required."
                 return true
             }
             let owner = payload["steamid"] as? String
@@ -247,23 +247,23 @@ extension AppModel {
                 && ["authenticating", "failed"].contains(state)
             guard payload["appid"] as? Int == appID,
                   owner == request.accountID || preAuthenticationStatus else {
-                steamInputErrors[appID] = "Ответ проверки не соответствует выбранной игре или аккаунту. Повторите проверку."
+                steamInputErrors[appID] = "Diagnostic response does not match the selected game or account. Run the check again."
                 return true
             }
             if event == "steam_input_diagnostics" {
                 guard let report = SteamInputReport(json: payload) else {
-                    steamInputErrors[appID] = "Получен неполный отчёт Steam Input. Повторите проверку."
+                    steamInputErrors[appID] = "Received an incomplete Steam Input report. Run the check again."
                     return true
                 }
                 steamInputReports[appID] = report
-                steamInputMessages[appID] = "Завершаем проверку…"
+                steamInputMessages[appID] = "Finishing check…"
             } else {
                 let state = payload["state"] as? String ?? ""
                 if state == "failed" {
-                    steamInputErrors[appID] = payload["message"] as? String ?? "Проверка Steam Input завершилась с ошибкой."
+                    steamInputErrors[appID] = payload["message"] as? String ?? "Steam Input check failed."
                 } else {
-                    let labels = ["authenticating": "Подключаем аккаунт…", "authenticated": "Аккаунт подключён", "starting": "Сканируем контроллеры, около 7 секунд…", "exited": "Завершаем проверку…"]
-                    steamInputMessages[appID] = labels[state] ?? payload["message"] as? String ?? "Проверяем Steam Input…"
+                    let labels = ["authenticating": "Connecting account…", "authenticated": "Account connected", "starting": "Scanning controllers, about 7 seconds…", "exited": "Finishing check…"]
+                    steamInputMessages[appID] = labels[state] ?? payload["message"] as? String ?? "Checking Steam Input…"
                 }
             }
         } else {
@@ -271,9 +271,9 @@ extension AppModel {
             requestCommands.removeValue(forKey: requestID)
             steamInputMessages[appID] = nil
             if event == "error" {
-                steamInputErrors[appID] = payload["message"] as? String ?? "Не удалось проверить Steam Input. Откройте журнал для подробностей."
+                steamInputErrors[appID] = payload["message"] as? String ?? "Failed to check Steam Input. Open the log for details."
             } else if steamInputReports[appID] == nil && steamInputErrors[appID] == nil {
-                steamInputErrors[appID] = "Проверка завершилась без отчёта. Повторите попытку или откройте журнал."
+                steamInputErrors[appID] = "Check finished without a report. Try again or open the log."
             }
         }
         return true
@@ -288,23 +288,23 @@ struct SteamInputDiagnosticCard: View {
     private var running: Bool { model.steamInputRequests.values.contains { $0.appID == game.id } }
     private var report: SteamInputReport? { hasUnsavedChanges ? nil : model.steamInputReports[game.id] }
     private var blocked: String? {
-        if hasUnsavedChanges { return "Сохраните изменения перед проверкой." }
+        if hasUnsavedChanges { return "Save changes before running the check." }
         return model.steamInputBlockReason(for: game)
     }
 
     var body: some View {
         SettingsCard(title: "Steam Input", symbol: "gamecontroller") {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Подключите один контроллер перед проверкой. Во время сканирования нажимайте кнопки и двигайте стики. Проверка временно включает Steam Input, не меняя настройку игры.")
+                Text("Connect one controller before checking. Press buttons and move sticks during the scan. The check temporarily enables Steam Input without changing the game's saved setting.")
                     .font(.system(size: 11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 12) {
                     Button { model.diagnoseSteamInput(for: game) } label: {
                         HStack(spacing: 7) {
                             if running { ProgressView().controlSize(.small) }
-                            Text(running ? "Проверка…" : "Проверить Steam Input")
+                            Text(running ? "Checking…" : "Check Steam Input")
                         }.font(.system(size: 11))
                     }.disabled(blocked != nil)
-                    Button("Журнал") { model.loadLaunchLog(for: game); showLog = true }
+                    Button("Log") { model.loadLaunchLog(for: game); showLog = true }
                         .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Theme.muted).disabled(!model.coreReady)
                     Spacer()
                 }
@@ -320,25 +320,25 @@ struct SteamInputDiagnosticCard: View {
                 if let report {
                     Divider().overlay(Theme.divider)
                     if report.fixture {
-                        Label("Тестовый отчёт: физическое устройство не проверялось", systemImage: "info.circle")
+                        Label("Fixture report: physical device was not tested", systemImage: "info.circle")
                             .font(.system(size: 11)).foregroundStyle(.orange)
                     }
-                    diagnosticRow("Steam Input API", result: report.apiInitialized ? "Инициализирован" : "Не инициализирован")
-                    diagnosticRow("Аккаунт", result: report.identityVerified ? "Подтверждён" : "Не подтверждён")
-                    diagnosticRow("Сканирование", result: report.scanCompleted ? "Завершено" : "Не завершено")
+                    diagnosticRow("Steam Input API", result: report.apiInitialized ? "Initialized" : "Not initialized")
+                    diagnosticRow("Account", result: report.identityVerified ? "Verified" : "Not verified")
+                    diagnosticRow("Scan", result: report.scanCompleted ? "Completed" : "Incomplete")
                     Text(report.controllerDescription).font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Theme.muted)
                     ForEach(report.devices) { device in
                         VStack(alignment: .leading, spacing: 5) {
-                            Text("Контроллер \(device.number)").font(.system(size: 11, weight: .medium))
+                            Text("Controller \(device.number)").font(.system(size: 11, weight: .medium))
                             Text(device.mappingDescription).font(.system(size: 10)).foregroundStyle(Theme.muted)
                             Text(device.bindingRevisionDescription)
                                 .font(.system(size: 10)).foregroundStyle(Theme.muted)
                         }
                     }
-                    diagnosticRow("Маршрут XInput", result: report.xinputRouteObserved ? "Обнаружен" : "Не обнаружен")
-                    diagnosticRow("Движения и нажатия", result: report.activityVerified ? "Зафиксированы" : "Не зафиксированы")
-                    Text(report.physicalDeviceVerified ? "Физическое устройство подтверждено отчётом." : "Работа физического контроллера не подтверждена.")
+                    diagnosticRow("XInput Route", result: report.xinputRouteObserved ? "Detected" : "Not detected")
+                    diagnosticRow("Sticks & Buttons", result: report.activityVerified ? "Observed" : "Not observed")
+                    Text(report.physicalDeviceVerified ? "Physical device verified by report." : "Physical controller operation was not confirmed.")
                         .font(.system(size: 10)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
             }

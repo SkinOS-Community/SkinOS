@@ -318,7 +318,7 @@ impl Session {
                 };
                 if host.connected_controllers != 0 {
                     return Err(
-                        "Контроллер обнаружен, но его подключение пока не поддерживается. Переподключите контроллер и повторите попытку"
+                        "Controller detected, but its connection is not supported yet. Reconnect the controller and try again"
                             .into(),
                     );
                 }
@@ -347,7 +347,7 @@ impl Session {
                 };
                 if host.connected_controllers != 1 {
                     return Err(
-                        "Обнаружено несколько контроллеров или неоднозначное подключение. Оставьте подключённым один контроллер"
+                        "Multiple controllers or an ambiguous connection detected. Leave only one controller connected"
                             .into(),
                     );
                 }
@@ -367,7 +367,7 @@ impl Session {
             }
             if Instant::now() >= deadline {
                 return Err(
-                    "Steam Input не удалось определить подключённый контроллер. Переподключите его и повторите попытку".into(),
+                    "Steam Input could not identify the connected controller. Reconnect it and try again".into(),
                 );
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -393,29 +393,24 @@ impl Session {
             .as_ref()
             .ok_or("Game input inventory lease missing")?
             .snapshot()?;
-        let current = single_gamepad(&live)?.ok_or(
-            "Контроллер отключился во время подготовки. Подключите его и повторите попытку",
-        )?;
+        let current = single_gamepad(&live)?
+            .ok_or("Controller disconnected during preparation. Connect it and try again")?;
         if current != expected {
-            return Err(
-                "Подключённый контроллер изменился во время подготовки. Повторите попытку".into(),
-            );
+            return Err("Connected controller changed during preparation. Try again".into());
         }
         let mapping = self
             .cursor
             .mappings(&live)?
             .into_iter()
             .find(|mapping| mapping.sdl_id == current.sdl_id)
-            .ok_or("Steam Input потерял подключение к контроллеру. Переподключите его и повторите попытку")?;
+            .ok_or("Steam Input lost connection to the controller. Reconnect it and try again")?;
         if &mapping != expected_mapping {
-            return Err(
-                "Подключение контроллера изменилось во время подготовки. Повторите попытку".into(),
-            );
+            return Err("Controller connection changed during preparation. Try again".into());
         }
         let host =
             unsafe { crate::input_readiness::read(runtime.engine, runtime.pipe, runtime.base)? };
         if host.connected_controllers != 1 {
-            return Err("Список контроллеров изменился во время подготовки. Оставьте подключённым один контроллер и повторите попытку".into());
+            return Err("Controller list changed during preparation. Leave one controller connected and try again".into());
         }
         self.focus = Some(unsafe {
             input_focus::attach_for_session(runtime.engine, runtime.pipe, runtime.base, appid)?
@@ -476,11 +471,11 @@ impl Session {
                 {
                     Ok(())
                 } else {
-                    Err("Подключение контроллера изменилось. Для восстановления Steam Input потребуется новый запуск".into())
+                    Err("Controller connection changed. A relaunch is required to restore Steam Input".into())
                 }
             }
             _ => Err(
-                "Контроллер отключён или изменился. Steam Input отключён, игра продолжает работать"
+                "Controller disconnected or changed. Steam Input disabled; game continues running"
                     .into(),
             ),
         }
@@ -512,7 +507,7 @@ impl Session {
             return if current.is_none() {
                 Ok(None)
             } else {
-                Err("Контроллер подключён после запуска игры. Чтобы включить Steam Input, перезапустите игру".into())
+                Err("Controller was connected after the game started. Restart the game to enable Steam Input".into())
             };
         };
         let mapping = self
@@ -558,7 +553,9 @@ impl Session {
                 .ok_or("Reconnect focus scope missing")?
                 .snapshot()?;
             if focus.gameid != u64::from(appid) || focus.pid != 0 {
-                return Err("Фокус Steam Input изменился. Перезапустите игру для восстановления контроллера".into());
+                return Err(
+                    "Steam Input focus changed. Restart the game to restore the controller".into(),
+                );
             }
             let proof = unsafe {
                 input_config::attach_for_device(
@@ -684,11 +681,11 @@ impl Action {
     }
     fn message(&self) -> &'static str {
         match self {
-            Self::Ready => "Steam Input подключён",
-            Self::Disconnected => "Контроллер отключён. Завершаем его подключение",
-            Self::Waiting => "Ожидаем повторного подключения того же контроллера",
-            Self::Configure => "Восстанавливаем Steam Input",
-            Self::Reconnected => "Steam Input восстановлен",
+            Self::Ready => "Steam Input connected",
+            Self::Disconnected => "Controller disconnected. Closing its connection",
+            Self::Waiting => "Waiting for the same controller to reconnect",
+            Self::Configure => "Restoring Steam Input",
+            Self::Reconnected => "Steam Input restored",
         }
     }
 }
@@ -727,13 +724,13 @@ impl Reconnect {
             filter_unchanged,
         } = observation;
         if !filter_unchanged || current.is_some_and(|current| !same_source(&self.device, current)) {
-            return Err("Подключён другой контроллер или изменились условия подключения. Steam Input отключён; игра продолжает работать".into());
+            return Err("Another controller was connected or connection conditions changed. Steam Input disabled; game continues running".into());
         }
         if output.is_some_and(|output| {
             output.producer.active_slot_mask & !1 != 0 || output.relay.driver_slots & !1 != 0
         }) {
             return Err(
-                "Steam Input обнаружил неподдерживаемый слот контроллера. Игра продолжает работать"
+                "Steam Input detected an unsupported controller slot. Game continues running"
                     .into(),
             );
         }
@@ -744,10 +741,7 @@ impl Reconnect {
                 reconnect,
             } => {
                 if current != Some(&self.device) || mapping != Some(&self.mapping) {
-                    return Err(
-                        "Подключение контроллера изменилось во время восстановления Steam Input"
-                            .into(),
-                    );
+                    return Err("Controller connection changed while restoring Steam Input".into());
                 }
                 if output.is_some_and(|output| {
                     output.relay.create_acknowledgements > *creates_before
@@ -768,13 +762,16 @@ impl Reconnect {
                     return Ok(Some(action));
                 }
                 if now.saturating_sub(*since) >= REBIND_GRACE {
-                    return Err("Steam Input не подтвердил подключение контроллера. Игра продолжает работать".into());
+                    return Err(
+                        "Steam Input did not confirm controller connection. Game continues running"
+                            .into(),
+                    );
                 }
             }
             ReconnectPhase::Bound { destroys_before } => {
                 if current == Some(&self.device) {
                     if mapping != Some(&self.mapping) {
-                        return Err("Steam Input потерял подтверждённое подключение контроллера. Игра продолжает работать".into());
+                        return Err("Steam Input lost the confirmed controller connection. Game continues running".into());
                     }
                 } else {
                     self.phase = ReconnectPhase::Draining {
@@ -797,13 +794,13 @@ impl Reconnect {
                     return Ok(Some(Action::Waiting));
                 }
                 if now.saturating_sub(*since) >= DESTROY_GRACE {
-                    return Err("Steam Input не подтвердил отключение контроллера. Ввод отключён, игра продолжает работать".into());
+                    return Err("Steam Input did not confirm controller disconnection. Input disabled; game continues running".into());
                 }
             }
             ReconnectPhase::Waiting { candidate_since } => {
                 if let Some(current) = current {
                     if current.sdl_id == self.device.sdl_id {
-                        return Err("Steam Input не получил новое подключение контроллера. Игра продолжает работать".into());
+                        return Err("Steam Input did not receive a new controller connection. Game continues running".into());
                     }
                     let candidate_at = *candidate_since.get_or_insert(now);
                     if let (Some(mapping), Some(output)) = (mapping, output)
@@ -823,7 +820,7 @@ impl Reconnect {
                         return Ok(Some(Action::Configure));
                     }
                     if now.saturating_sub(candidate_at) >= REBIND_GRACE {
-                        return Err("Steam Input не удалось определить переподключённый контроллер. Игра продолжает работать".into());
+                        return Err("Steam Input could not identify the reconnected controller. Game continues running".into());
                     }
                 } else {
                     *candidate_since = None;
@@ -851,7 +848,7 @@ fn single_gamepad(
     let first = pads.next();
     if pads.next().is_some() {
         return Err(
-            "Сейчас Steam Input поддерживает один подключённый контроллер. Отключите остальные и повторите попытку".into(),
+            "Steam Input currently supports one connected controller. Disconnect the others and try again".into(),
         );
     }
     Ok(first)

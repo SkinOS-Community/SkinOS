@@ -5,39 +5,39 @@ struct NotificationSettingsView: View {
     @ObservedObject var service: ClientNotifications
     let signedIn: Bool
     var body: some View {
-        SettingsCard(title: "Уведомления macOS", symbol: "bell.badge") {
+        SettingsCard(title: "macOS Notifications", symbol: "bell.badge") {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 12) {
                     Label(service.permission.label, systemImage: service.permission == .allowed ? "checkmark.circle.fill" : "bell.slash")
                         .font(.system(size: 12)).foregroundStyle(service.permission == .allowed ? Theme.accent : Theme.muted)
                     Spacer()
                     if service.permission == .unknown {
-                        Button("Разрешить уведомления") { Task { await service.requestPermissionIfNeeded() } }
+                        Button("Allow Notifications") { Task { await service.requestPermissionIfNeeded() } }
                             .disabled(service.requestingPermission)
                     } else {
-                        Button("Настройки macOS") { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app")) }
+                        Button("macOS Settings") { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app")) }
                     }
-                    Button { Task { await service.refreshPermission() } } label: { Image(systemName: "arrow.clockwise") }.help("Обновить состояние разрешения")
+                    Button { Task { await service.refreshPermission() } } label: { Image(systemName: "arrow.clockwise") }.help("Refresh permission status")
                 }
                 if service.permission == .allowed && (!service.systemAlertsEnabled || (service.preferences.sound && !service.systemSoundEnabled)) {
-                    Text(!service.systemAlertsEnabled ? "Баннеры отключены в системных настройках SkinOS." : "Звук отключён в системных настройках SkinOS.")
+                    Text(!service.systemAlertsEnabled ? "Banners are disabled in macOS System Settings for SkinOS." : "Sound is disabled in macOS System Settings for SkinOS.")
                         .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 }
                 if service.permission == .denied {
-                    Text("Откройте «Уведомления → SkinOS» в настройках macOS и разрешите баннеры. Режим фокусирования также может скрывать уведомления.")
+                    Text("Open \"Notifications → SkinOS\" in macOS System Settings and allow banners. Focus mode may also hide notifications.")
                         .font(.system(size: 11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
-                preference("Сообщения друзей", keyPath: \.messages)
-                preference("Другие уведомления Steam", keyPath: \.steam)
-                preference("Загрузка завершена или прервана", keyPath: \.downloads)
-                preference("Ошибки запуска игр", keyPath: \.gameErrors)
+                preference("Friend messages", keyPath: \.messages)
+                preference("Other Steam notifications", keyPath: \.steam)
+                preference("Download completed or interrupted", keyPath: \.downloads)
+                preference("Game launch errors", keyPath: \.gameErrors)
                 Divider().overlay(Theme.divider)
-                preference("Звук уведомлений", keyPath: \.sound)
-                preference("Показывать текст уведомлений", keyPath: \.previews)
-                Text("Сообщения открытого чата не показываются поверх активного окна. Настройки сохраняются сразу. Уведомления приходят, пока SkinOS работает и подключён к Steam.")
+                preference("Notification sound", keyPath: \.sound)
+                preference("Show notification previews", keyPath: \.previews)
+                Text("Messages in an open active chat are not shown as banners. Changes are saved immediately. Notifications arrive while SkinOS is running and connected to Steam.")
                     .font(.system(size: 11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Button("Проверить уведомление") { service.sendTest() }
+                    Button("Send Test Notification") { service.sendTest() }
                         .disabled(!signedIn || service.requestingPermission || service.permission == .denied || service.permission == .unavailable)
                     Spacer()
                     if service.requestingPermission { ProgressView().controlSize(.small) }
@@ -60,47 +60,47 @@ struct NotificationsView: View {
         VStack(alignment: .leading, spacing: 24) {
             HStack {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Уведомления").font(.system(size: 27, weight: .bold, design: .rounded)).tracking(-0.8)
-                    Text("Сообщения Steam и события ваших игр.").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                    Text("Notifications").font(.system(size: 27, weight: .bold, design: .rounded)).tracking(-0.8)
+                    Text("Steam messages and events from your games.").font(.system(size: 12)).foregroundStyle(Theme.muted)
                 }
                 Spacer()
-                Button { model.section = .settings } label: { Label("Настроить", systemImage: "slider.horizontal.3") }
+                Button { model.section = .settings } label: { Label("Configure", systemImage: "slider.horizontal.3") }
                 Button { model.refreshNotices() } label: { Image(systemName: "arrow.clockwise") }
-                    .disabled(model.account == nil || model.noticesLoading || !model.coreReady).help("Обновить уведомления Steam")
+                    .disabled(model.account == nil || model.noticesLoading || !model.coreReady).help("Refresh Steam notifications")
             }.buttonStyle(.bordered)
             if let error = model.noticesError {
                 VStack(alignment: .leading, spacing: 9) {
-                    Label("Не удалось обновить уведомления Steam", systemImage: "exclamationmark.triangle")
+                    Label("Failed to refresh Steam notifications", systemImage: "exclamationmark.triangle")
                         .font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
                     if !model.noticeItems.isEmpty {
-                        Text("Показаны сохранённые уведомления и локальные события. Новые уведомления Steam могут отсутствовать.")
+                        Text("Showing saved notifications and local events. New Steam notifications may be missing.")
                             .font(.system(size: 11)).foregroundStyle(Theme.muted)
                     }
-                    DisclosureGroup("Технические подробности") {
+                    DisclosureGroup("Technical Details") {
                         Text(error).font(.system(size: 11)).foregroundStyle(Theme.muted)
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
                     }.font(.system(size: 11))
-                    Button("Повторить") { model.refreshNotices() }
+                    Button("Retry") { model.refreshNotices() }
                         .buttonStyle(.bordered).disabled(model.account == nil || model.noticesLoading || !model.coreReady)
                 }.padding(13).background(Color.orange.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
             }
             if model.account == nil { WelcomeView(model: model) }
             else if model.noticesFeedState == .loading {
-                ProgressView("Загружаем уведомления…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView("Loading notifications…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.noticesFeedState == .failed {
-                EmptyState(symbol: "bell.slash", title: "Уведомления недоступны",
-                           subtitle: "Не удалось проверить новые события Steam. Повторите запрос.")
+                EmptyState(symbol: "bell.slash", title: "Notifications unavailable",
+                           subtitle: "Could not check for new Steam events. Retry the request.")
             } else if model.noticesFeedState == .initial {
-                EmptyState(symbol: "bell", title: "Уведомления ещё не загружены",
-                           subtitle: "Нажмите кнопку обновления, чтобы получить события Steam.")
+                EmptyState(symbol: "bell", title: "Notifications not loaded yet",
+                           subtitle: "Click Refresh to fetch Steam events.")
             } else if model.noticesFeedState == .empty {
-                EmptyState(symbol: "bell", title: "Пока ничего нового", subtitle: "Здесь появятся уведомления Steam и сообщения о завершении загрузок.")
+                EmptyState(symbol: "bell", title: "Nothing new yet", subtitle: "Steam notifications and download completion alerts will appear here.")
             } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         if model.noticesFeedState == .refreshing {
-                            ProgressView("Обновляем уведомления. Показаны последние полученные данные.")
+                            ProgressView("Refreshing notifications. Showing last received data.")
                                 .controlSize(.small).font(.system(size: 11))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }

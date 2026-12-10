@@ -44,7 +44,7 @@ struct DownloadRegionTests {
         #expect(settings.downloadRegionID == 555)
         #expect(DownloadRegion.selectionLabel(settings.downloadRegionID, regions: []).contains("555"))
         #expect(ClientSettings(json: settings.payload).downloadRegionID == 555)
-        #expect(DownloadRegion.selectionLabel(nil, regions: []) == "Автоматически")
+        #expect(DownloadRegion.selectionLabel(nil, regions: []) == "Automatic")
     }
 
     @Test func settingsEventUpdatesCatalogAndSaveDoesNotControlActiveTransfers() {
@@ -71,7 +71,7 @@ struct DownloadRegionTests {
         ]])
         #expect(model.downloadRegions.count == 1)
         #expect(!model.isSavingSettings)
-        #expect(model.settingsNotice == "Настройки сохранены")
+        #expect(model.settingsNotice == "Settings saved")
     }
 
     @Test func regionSelectionDoesNotChangeSteamInputEnvironment() {

@@ -7,7 +7,7 @@ enum InstallPlatform: String, CaseIterable, Identifiable {
     var id: Self { self }
     var title: String { self == .macOS ? "macOS" : "Windows" }
     var symbol: String { self == .macOS ? "apple.logo" : "desktopcomputer" }
-    var downloadLabel: String { self == .macOS ? "Версия для macOS" : "Windows · NotProton" }
+    var downloadLabel: String { self == .macOS ? "macOS version" : "Windows · NotProton" }
 
     func isSupported(by game: SteamGame) -> Bool {
         self == .macOS ? game.supportsMacOS : game.supportsWindows
@@ -41,7 +41,7 @@ struct GameInstallationRequest: Identifiable {
 extension AppModel {
     func install(_ game: SteamGame, update: Bool = false) {
         guard let account else { isShowingLogin = true; return }
-        guard coreReady else { errorMessage = "Нет соединения с SkinOS Core. Перезапустите приложение."; return }
+        guard coreReady else { errorMessage = "No connection to SkinOS Core. Restart the app."; return }
         guard !pendingEnqueueGames.contains(game.id), !uninstallingGames.contains(game.id),
               downloads[game.id]?.isActive != true, !launchIsActive(game) else { return }
         let currentGame = games.first { $0.id == game.id } ?? game
@@ -54,7 +54,7 @@ extension AppModel {
         } else {
             guard !currentGame.isInstalled else { return }
             installationRequest = GameInstallationRequest(game: currentGame, accountID: account.id)
-            if installationRequest == nil { errorMessage = "У этой игры нет версии для macOS или Windows." }
+            if installationRequest == nil { errorMessage = "This game has no macOS or Windows version." }
         }
     }
 
@@ -108,24 +108,24 @@ struct InstallPlatformView: View {
                 GameArtwork(url: request.game.headerURL).frame(width: 112, height: 53)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("УСТАНОВКА ИГРЫ").font(.system(size: 9, weight: .semibold)).tracking(1.4).foregroundStyle(Theme.muted)
+                    Text("INSTALL GAME").font(.system(size: 9, weight: .semibold)).tracking(1.4).foregroundStyle(Theme.muted)
                     Text(request.game.name).font(.system(size: 22, weight: .bold, design: .rounded)).lineLimit(2)
                 }
                 Spacer(minLength: 0)
                 Button { model.cancelInstallation() } label: { Image(systemName: "xmark").font(.system(size: 12)) }
-                    .buttonStyle(.plain).foregroundStyle(Theme.muted).accessibilityLabel("Отменить установку")
+                    .buttonStyle(.plain).foregroundStyle(Theme.muted).accessibilityLabel("Cancel installation")
             }.padding(25)
             Divider().overlay(Theme.divider)
             VStack(alignment: .leading, spacing: 13) {
-                Text("Какую версию скачать?").font(.system(size: 16, weight: .semibold))
+                Text("Which version to download?").font(.system(size: 16, weight: .semibold))
                 ForEach(InstallPlatform.allCases) { platform in
                     platformOption(platform)
                 }
                 if selectedPlatform == .windows {
-                    Text("Для запуска Windows-версии нужен установленный CrossOver или CrossOver Preview. NotProton уже встроен в SkinOS.")
+                    Text("Running the Windows version requires an installed CrossOver or CrossOver Preview. NotProton is built into SkinOS.")
                         .font(.system(size: 11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Папка установки: \(model.settings.steamappsDirectory)")
+                Text("Install location: \(model.settings.steamappsDirectory)")
                     .font(.system(size: 10)).foregroundStyle(Theme.muted).lineLimit(2).textSelection(.enabled)
                 if let error = model.errorMessage {
                     Text(error).font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -134,9 +134,9 @@ struct InstallPlatformView: View {
             Divider().overlay(Theme.divider)
             HStack(spacing: 13) {
                 Spacer()
-                Button("Отмена") { model.cancelInstallation() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { model.cancelInstallation() }.keyboardShortcut(.cancelAction)
                 Button { model.confirmInstallation(selectedPlatform, requestID: request.id) } label: {
-                    Label("Скачать для \(selectedPlatform.title)", systemImage: "arrow.down")
+                    Label("Download for \(selectedPlatform.title)", systemImage: "arrow.down")
                         .font(.system(size: 12, weight: .semibold)).padding(.horizontal, 14).padding(.vertical, 9)
                 }.buttonStyle(AccentButtonStyle()).keyboardShortcut(.defaultAction)
                     .disabled(!model.coreReady || model.account?.id != request.accountID || !selectedPlatform.isSupported(by: request.game))
@@ -154,10 +154,10 @@ struct InstallPlatformView: View {
                     HStack(spacing: 8) {
                         Text(platform.title).font(.system(size: 14, weight: .semibold))
                         if platform == .macOS, supported {
-                            Text("РЕКОМЕНДУЕТСЯ").font(.system(size: 8, weight: .semibold)).tracking(0.6).foregroundStyle(Theme.accent)
+                            Text("RECOMMENDED").font(.system(size: 8, weight: .semibold)).tracking(0.6).foregroundStyle(Theme.accent)
                         }
                     }
-                    Text(!supported ? "Нет версии для этой платформы" : platform == .macOS ? "Версия для Mac · без CrossOver" : "Запуск через NotProton и CrossOver")
+                    Text(!supported ? "No version for this platform" : platform == .macOS ? "Native Mac version · no CrossOver needed" : "Runs via NotProton and CrossOver")
                         .font(.system(size: 11)).foregroundStyle(Theme.muted)
                 }
                 Spacer()
@@ -168,7 +168,7 @@ struct InstallPlatformView: View {
                 .overlay(RoundedRectangle(cornerRadius: 11).stroke(selected ? Theme.accent.opacity(0.7) : Theme.divider, lineWidth: 1))
                 .opacity(supported ? 1 : 0.45).contentShape(RoundedRectangle(cornerRadius: 11))
         }.buttonStyle(.plain).disabled(!supported)
-            .accessibilityLabel("\(platform.title), \(supported ? selected ? "выбрана" : "доступна" : "недоступна")")
+            .accessibilityLabel("\(platform.title), \(supported ? selected ? "selected" : "available" : "unavailable")")
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

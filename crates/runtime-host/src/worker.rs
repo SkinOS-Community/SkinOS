@@ -1247,7 +1247,7 @@ fn launch_compatibility(
         appid,
         "starting",
         Some(steamid),
-        Some("Проверка Windows SteamAPI через NotProton"),
+        Some("Checking Windows SteamAPI via NotProton"),
     );
     let prefix_receipt = runtime.state.join("prepared-prefix-session.receipt");
     let mut probe_command = command(&plan.sdk_args, "compat-sdk")?;
@@ -1294,7 +1294,7 @@ fn launch_compatibility(
             .as_str()
             .unwrap_or("no_valid_identity_proof");
         return Err(format!(
-            "Проверка Windows Steam API: {reason} ({status}); журнал: {}",
+            "Windows Steam API check: {reason} ({status}); log: {}",
             runtime.state.display()
         ));
     }
@@ -1495,7 +1495,7 @@ fn launch_compatibility(
             appid,
             "starting",
             Some(steamid),
-            Some("Диагностика Steam Input через NotProton"),
+            Some("Running Steam Input diagnostics via NotProton"),
         );
         let retain_shim = runtime.wine_output.borrow().enabled();
         let probe_name = input_probe
@@ -1890,7 +1890,7 @@ fn launch_compatibility(
         appid,
         "starting",
         Some(steamid),
-        Some("Запуск через NotProton"),
+        Some("Launching via NotProton"),
     );
     let launched_after = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2159,10 +2159,10 @@ impl WineFatal {
     fn message(self) -> &'static str {
         match self {
             Self::PageFault => {
-                "Игра аварийно завершилась: Wine сообщил необработанную ошибку доступа к памяти. См. compat-game.stderr.log"
+                "Game crashed: Wine reported an unhandled memory access error. See compat-game.stderr.log"
             }
             Self::UnhandledException => {
-                "Игра аварийно завершилась: Wine сообщил необработанное исключение. См. compat-game.stderr.log"
+                "Game crashed: Wine reported an unhandled exception. See compat-game.stderr.log"
             }
         }
     }
@@ -2284,7 +2284,7 @@ fn classify_compat_exit(
         game.filter(|exit| exit.failed() && !(stop_signal_sent && exit.expected_after_stop()))
     {
         return Err(format!(
-            "Игра завершилась с ошибкой (код {:?}, сигнал {:?}). См. compat-game.stderr.log",
+            "Game exited with an error (code {:?}, signal {:?}). See compat-game.stderr.log",
             exit.code, exit.signal
         ));
     }
@@ -2292,7 +2292,7 @@ fn classify_compat_exit(
         launcher.filter(|exit| exit.failed() && !(stop_signal_sent && exit.expected_after_stop()))
     {
         return Err(format!(
-            "NotProton завершился с ошибкой (код {:?}, сигнал {:?}). См. compat-game.stderr.log",
+            "NotProton exited with an error (code {:?}, signal {:?}). See compat-game.stderr.log",
             exit.code, exit.signal
         ));
     }
@@ -2976,7 +2976,7 @@ fn publish_input_diagnostic(state: &Path, payload: serde_json::Value) -> Result<
         appid,
         "exited",
         Some(steamid),
-        Some("Диагностика Steam Input завершена"),
+        Some("Steam Input diagnostics complete"),
     );
     Ok(())
 }

@@ -109,14 +109,14 @@ struct DownloadQueueTests {
             payload["progress"] = 0.8 // Last verification report, not network progress.
             let download = GameDownload(queueJSON: payload)!
             #expect(download.displayProgress == 0.2)
-            #expect(download.byteDescription.hasPrefix("Скачано:"))
+            #expect(download.byteDescription.hasPrefix("Downloaded:"))
             #expect(!download.isNetworkPhase)
         }
         var diskOnly = item(1, "paused")
         diskOnly["total_bytes"] = 0
         let paused = GameDownload(queueJSON: diskOnly)!
         #expect(paused.displayProgress == 0.3)
-        #expect(paused.byteDescription.hasPrefix("Обработано:"))
+        #expect(paused.byteDescription.hasPrefix("Processed:"))
         #expect(paused.canResume && paused.canCancel && !paused.canPause)
     }
 
@@ -135,8 +135,8 @@ struct DownloadQueueTests {
     @Test func verificationUsesDiskWorkInsteadOfNetworkProgress() {
         let verifying = GameDownload(queueJSON: item(1, "verifying"))!
         #expect(verifying.displayProgress == 0.3)
-        #expect(verifying.byteDescription.contains("Проверено"))
-        #expect(!verifying.byteDescription.contains("Определяем"))
+        #expect(verifying.byteDescription.contains("Verified"))
+        #expect(!verifying.byteDescription.contains("Calculating"))
         let downloading = GameDownload(queueJSON: item(1, "downloading"))!
         #expect(downloading.displayProgress == 0.2)
         #expect(downloading.canPause)

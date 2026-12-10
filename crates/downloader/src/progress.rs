@@ -212,7 +212,7 @@ mod tests {
         );
         meter.downloaded = 100;
         meter.processed = 1000;
-        meter.emit_verification(25, 100, "Проверка SHA1");
+        meter.emit_verification(25, 100, "Verifying SHA1");
         let events = seen.lock().unwrap();
         let event = events.last().unwrap();
         assert_eq!(

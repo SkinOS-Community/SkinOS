@@ -481,7 +481,7 @@ pub fn prepare_launch(request: &PrepareRequest) -> Result<LaunchPlan> {
     let sdk_probe = payload.join(selection.architecture.probe_name());
     if !sdk_probe.is_file() {
         return Err(format!(
-            "В сборке отсутствует проверка Steam API для {}",
+            "Steam API check for {} is missing from this build",
             selection.architecture.label()
         ));
     }

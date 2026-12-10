@@ -258,7 +258,7 @@ pub async fn serve_with_adapter(adapter: Arc<dyn OperationAdapter>) -> Result<()
                         if !connected && worker.is_none() && reconnect.retry_now() {
                             emit(&events,Event::new(Some(&id),"status",json!({"state":"reconnecting","retry_in_seconds":0,"account":current})));
                         } else if connected {emit(&events,Event::new(Some(&id),"status",json!({"state":"authenticated","account":current})));}
-                        else if worker.is_none() {emit(&events,Event::new(Some(&id),"status",json!({"state":"auth_required","message":"Войдите в Steam заново"})));}
+                        else if worker.is_none() {emit(&events,Event::new(Some(&id),"status",json!({"state":"auth_required","message":"Sign in to Steam again"})));}
                     }
                     "submit_guard" => {
                         match (worker.as_ref(), required_string(&request,"code")) {
@@ -289,7 +289,7 @@ pub async fn serve_with_adapter(adapter: Arc<dyn OperationAdapter>) -> Result<()
                         emit(&events,Event::new(Some(&id),"status",json!({"state":"signed_out","accounts":session::list_accounts().unwrap_or_default()})));
                     }
                     "refresh_library" => {
-                        if !connected { emit(&events,Event::error(Some(&id),"not_authenticated","Подключение к Steam восстанавливается",true)); }
+                        if !connected { emit(&events,Event::error(Some(&id),"not_authenticated","Reconnecting to Steam",true)); }
                         else if library_request.is_some(){emit(&events,Event::error(Some(&id),"library_busy","Library refresh is already in progress",true));}
                         else if let Some(w)=&worker {
                             library_request=Some(id.clone());
@@ -342,7 +342,7 @@ pub async fn serve_with_adapter(adapter: Arc<dyn OperationAdapter>) -> Result<()
                     "install_game" | "update_game" | "get_download_queue" | "pause_download" | "resume_download" | "cancel_download" | "remove_download" | "move_download" | "set_download_limit" | "cleanup_download_cache" => {
                         if let Some(queue)=&downloads {
                             if let Err(error)=queue.request(request){emit(&events,Event::error(Some(&id),"download_queue_failed",&error.to_string(),true));}
-                        }else{emit(&events,Event::error(Some(&id),"not_authenticated","Войдите в аккаунт перед управлением загрузками",true));}
+                        }else{emit(&events,Event::error(Some(&id),"not_authenticated","Sign in before managing downloads",true));}
                     }
                     "check_updates" | "launch_game" | "diagnose_input" | "stop_game" | "get_uninstall_plan" | "uninstall_game" => {
                         if (connected || request.command=="stop_game") && let (Some(account),Some(conn))=(&current,&connection) {
@@ -383,7 +383,7 @@ pub async fn serve_with_adapter(adapter: Arc<dyn OperationAdapter>) -> Result<()
                         if reconnect.account().is_some_and(|expected|expected.steamid!=account.steamid) {
                             use zeroize::Zeroize;login.refresh_token.zeroize();reconnect.cancel();epochs.new_transport();
                             if let Some(old)=worker.take(){old.stop().await;}
-                            emit(&events,Event::new(None,"status",json!({"state":"auth_required","message":"Steam вернул другой аккаунт. Войдите заново."})));continue;
+                            emit(&events,Event::new(None,"status",json!({"state":"auth_required","message":"Steam returned a different account. Sign in again."})));continue;
                         }
                         reconnect.remember(account.clone(),&login.refresh_token);
                         connected=true;
@@ -438,11 +438,11 @@ pub async fn serve_with_adapter(adapter: Arc<dyn OperationAdapter>) -> Result<()
                         if let Some(queue)=&downloads {queue.suspend_connection();}
                         epochs.new_transport();connected=false;worker=None;library_request=None;
                         if reconnect.schedule(&failure) {
-                            emit(&events,Event::new(auth_request.as_deref(),"status",json!({"state":"reconnecting","retry_in_seconds":10,"account":current.as_ref().or(reconnect.account()),"message":"Соединение со Steam прервано. Повторим через 10 секунд."})));
+                            emit(&events,Event::new(auth_request.as_deref(),"status",json!({"state":"reconnecting","retry_in_seconds":10,"account":current.as_ref().or(reconnect.account()),"message":"Connection to Steam lost. Retrying in 10 seconds."})));
                         } else {
                             reconnect.cancel();
                             emit(&events,Event::error(auth_request.as_deref(),"auth_required",&failure.message,false));
-                            emit(&events,Event::new(auth_request.as_deref(),"status",json!({"state":"auth_required","account":current,"message":"Сеанс Steam завершён. Войдите заново."})));
+                            emit(&events,Event::new(auth_request.as_deref(),"status",json!({"state":"auth_required","account":current,"message":"Steam session ended. Sign in again."})));
                         }
                     }
                 }

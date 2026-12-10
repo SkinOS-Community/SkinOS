@@ -153,17 +153,17 @@ def make_dmg(args):
     copy_app(app, volume / 'SkinOS.app')
     run('xcrun', 'stapler', 'validate', volume / 'SkinOS.app')
     (volume / 'Applications').symlink_to('/Applications')
-    (volume / 'Установка.txt').write_text(
+    (volume / 'Install.txt').write_text(
         f'SkinOS {version}\n\n'
-        'Mac с Apple Silicon (M1 или новее), macOS 15 или новее.\n\n'
-        '1. Перетащите SkinOS в Applications («Программы»).\n'
-        '2. Откройте SkinOS из «Программ» и войдите в свой Steam через QR-код.\n\n'
-        'Для Windows-игр нужен отдельно установленный совместимый CrossOver\n'
-        'или CrossOver Preview. Интеграция NotProton включена в клиент.\n'
-        'Внешние компоненты при первом запуске загружаются напрямую\n'
-        'из источников Valve и NotProton с проверкой целостности.\n'
-        'Вариант FEX требует macOS 26+; на macOS 15 используется Rosetta.\n\n'
-        'Аккаунты, сохранения и игры автора в образ не входят.\n', encoding='utf-8')
+        'Mac with Apple Silicon (M1 or newer), macOS 15 or later.\n\n'
+        '1. Drag SkinOS into Applications.\n'
+        '2. Open SkinOS from Applications and sign in to Steam via QR code.\n\n'
+        'Windows games require a separately installed compatible CrossOver\n'
+        'or CrossOver Preview. NotProton integration is built into the client.\n'
+        'External components are downloaded directly on first launch\n'
+        'from Valve and NotProton sources with integrity verification.\n'
+        'FEX mode requires macOS 26+; macOS 15 uses Rosetta.\n\n'
+        'No author accounts, saves, or games are included in this image.\n', encoding='utf-8')
     args.output.parent.mkdir(parents=True, exist_ok=True)
     run('/usr/bin/hdiutil', 'create', '-volname', 'SkinOS', '-srcfolder', volume,
         '-fs', 'HFS+', '-format', 'UDZO', '-imagekey', 'zlib-level=9', args.output)

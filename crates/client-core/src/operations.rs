@@ -38,7 +38,7 @@ impl DestinationOperation {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Destination lock unavailable"))?
                 .insert(path.clone()),
-            "Эта папка игры уже используется"
+            "This game folder is already in use"
         );
         Ok(Self { path, registry })
     }
@@ -63,7 +63,7 @@ impl MvpDownloader {
             .games
             .iter()
             .find(|game| game.appid == appid)
-            .context("Игра отсутствует в библиотеке текущего аккаунта")?;
+            .context("Game is not in the current account library")?;
         skinos_downloader::library::installation_directory(
             &settings::load()?.steamapps_dir,
             appid,
@@ -86,10 +86,10 @@ impl crate::download_queue::DownloadExecutor for MvpDownloader {
             .iter()
             .find(|game| game.appid == job.appid)
             .cloned()
-            .context("Игра отсутствует в библиотеке текущего аккаунта")?;
+            .context("Game is not in the current account library")?;
         annotate_installed(std::slice::from_mut(&mut game));
         if job.is_update {
-            ensure!(game.installed_dir.is_some(), "Сначала установите игру");
+            ensure!(game.installed_dir.is_some(), "Install the game first");
         }
         let platform = download_platform(&game, job.platform, job.is_update)?;
         self.destination(job.appid)?;
@@ -191,7 +191,7 @@ impl crate::download_queue::DownloadExecutor for MvpDownloader {
                     .map_err(|_| anyhow::anyhow!("Operation lock unavailable"))?;
                 ensure!(
                     active.insert(job.appid),
-                    "Эта игра уже запущена или обновляется"
+                    "This game is already running or updating"
                 );
             }
             let _app = AppOperation {
@@ -203,18 +203,18 @@ impl crate::download_queue::DownloadExecutor for MvpDownloader {
                 .games
                 .iter()
                 .find(|game| game.appid == job.appid)
-                .context("Игра отсутствует в библиотеке текущего аккаунта")?
+                .context("Game is not in the current account library")?
                 .clone();
             if job.is_update {
-                ensure!(game.installed_dir.is_some(), "Сначала установите игру");
+                ensure!(game.installed_dir.is_some(), "Install the game first");
             }
             let config = settings::load()?;
             let platform = job
                 .platform
-                .context("Выберите версию игры перед загрузкой")?;
+                .context("Select a game version before downloading")?;
             ensure!(
                 download_platform(&game, Some(platform), job.is_update)? == platform,
-                "Версия установленной игры изменилась; обновите очередь"
+                "Installed game version changed; refresh the queue"
             );
             let destination = skinos_downloader::library::installation_directory(
                 &config.steamapps_dir,
@@ -294,10 +294,10 @@ fn enqueue_stop(controls: &RuntimeRegistry, appid: u32) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("Runtime control unavailable"))?
         .get(&appid)
         .cloned()
-        .context("Эта игра уже завершилась")?;
+        .context("This game has already exited")?;
     channel
         .send(RuntimeControl::Stop)
-        .context("Движок игры уже завершился")
+        .context("Game runtime has already exited")
 }
 
 struct AppOperation {
@@ -407,7 +407,7 @@ fn launch_entry<'a>(
 ) -> Result<&'a crate::model::LaunchEntry> {
     ensure!(
         windows || game.launch_metadata_known,
-        "Данные запуска и сохранений игры устарели. Обновите библиотеку перед запуском macOS-версии"
+        "Launch and save metadata are out of date. Refresh your library before launching the macOS version"
     );
     game.launch
         .iter()
@@ -427,9 +427,9 @@ fn launch_entry<'a>(
         .min_by_key(|entry| (entry.id.is_none(), entry.id.unwrap_or_default()))
         .with_context(|| {
             if windows {
-                "Не найдены установленные Windows-файлы. Установите Windows-версию через NotProton"
+                "No installed Windows game files found. Install the Windows version via NotProton"
             } else {
-                "Не найдены установленные macOS-файлы игры"
+                "No installed macOS game files found"
             }
         })
 }
@@ -472,7 +472,7 @@ async fn game_for_launch<'a>(
     // Native launch already requires a live connection, so resolve its current
     // PICS metadata each time before selecting an executable or save policy.
     let metadata = metadata.await.context(
-        "Не удалось обновить данные запуска и сохранений. Обновите библиотеку и повторите запуск",
+        "Could not update launch and save metadata. Refresh your library and try launching again",
     )?;
     game_with_fresh_launch_metadata(game, metadata).map(std::borrow::Cow::Owned)
 }
@@ -544,16 +544,16 @@ fn download_platform(
     let installed = match game.installed_platform.as_deref() {
         Some("macos") => Some(InstallPlatform::Macos),
         Some("windows") => Some(InstallPlatform::Windows),
-        Some(_) => bail!("Неизвестная версия установленной игры"),
+        Some(_) => bail!("Unknown installed game version"),
         None => None,
     };
     let selected = if game.installed_dir.is_some() || is_update {
         let installed = installed.context(
-            "Не удалось определить версию установленной игры. Обновите библиотеку перед загрузкой",
+            "Could not determine installed game version. Refresh your library before downloading",
         )?;
         ensure!(
             requested.is_none_or(|requested| requested == installed),
-            "Установлена другая версия игры. Сначала удалите её с устройства"
+            "A different game version is installed. Uninstall it from this device first"
         );
         installed
     } else {
@@ -568,7 +568,7 @@ fn download_platform(
             InstallPlatform::Macos => game.macos_supported,
             InstallPlatform::Windows => game.windows_supported,
         },
-        "У игры нет версии для выбранной платформы"
+        "This game has no version for the selected platform"
     );
     Ok(selected)
 }
@@ -583,24 +583,27 @@ fn platform(
     match game.installed_platform.as_deref() {
         Some("macos") => return Ok(InstallPlatform::Macos),
         Some("windows") => return Ok(InstallPlatform::Windows),
-        Some(_) => bail!("Неизвестная версия установленной игры"),
+        Some(_) => bail!("Unknown installed game version"),
         None => {}
     }
     match settings.compatibility.as_str() {
         "notproton" => {
-            ensure!(game.windows_supported, "У игры нет Windows-варианта");
+            ensure!(game.windows_supported, "This game has no Windows version");
             Ok(InstallPlatform::Windows)
         }
         "native" => {
-            ensure!(game.macos_supported, "У игры нет macOS-варианта");
+            ensure!(game.macos_supported, "This game has no macOS version");
             Ok(InstallPlatform::Macos)
         }
         "auto" if !game.macos_supported => {
-            ensure!(game.windows_supported, "Нет совместимого варианта запуска");
+            ensure!(
+                game.windows_supported,
+                "No compatible launch option available"
+            );
             Ok(InstallPlatform::Windows)
         }
         "auto" => Ok(InstallPlatform::Macos),
-        _ => bail!("Неизвестный способ запуска"),
+        _ => bail!("Unknown launch mode"),
     }
 }
 
@@ -641,7 +644,7 @@ impl OperationAdapter for MvpOperations {
                 for game in context.games.iter().filter(|g| {
                     g.installed_dir.is_some() && only.is_none_or(|id| id == u64::from(g.appid))
                 }) {
-                    let installed = installed(game).context("Установленная игра недоступна")?;
+                    let installed = installed(game).context("Installed game is unavailable")?;
                     let build = skinos_downloader::latest_build(
                         &context.connection,
                         game.appid,
@@ -684,7 +687,7 @@ impl OperationAdapter for MvpOperations {
                     .map_err(|_| anyhow::anyhow!("Operation lock unavailable"))?;
                 ensure!(
                     active.insert(appid),
-                    "Эта игра уже запущена или обновляется"
+                    "This game is already running or updating"
                 );
             }
             let _app = AppOperation { appid, apps };
@@ -692,7 +695,7 @@ impl OperationAdapter for MvpOperations {
                 .games
                 .iter()
                 .find(|g| g.appid == appid)
-                .context("Игра отсутствует в библиотеке текущего аккаунта")?
+                .context("Game is not in the current account library")?
                 .clone();
             if matches!(
                 request.command.as_str(),
@@ -700,7 +703,8 @@ impl OperationAdapter for MvpOperations {
             ) {
                 let config = settings::load()?;
                 let library = config.steamapps_dir.clone();
-                let record = installed(&game).context("Игра уже удалена с устройства")?;
+                let record =
+                    installed(&game).context("Game has already been removed from this device")?;
                 let _destination = DestinationOperation::acquire(destinations, record.install_dir)?;
                 if request.command == "get_uninstall_plan" {
                     let legacy = session::data_dir()?.join("games");
@@ -715,7 +719,7 @@ impl OperationAdapter for MvpOperations {
                 }
                 let token = request.payload["confirmation_token"]
                     .as_str()
-                    .context("Сначала подтвердите удаление игры в приложении")?;
+                    .context("Confirm game removal in the app first")?;
                 let plan = uninstall_plans.take(token, &context.steamid, appid, &library)?;
                 if let Some(downloads) = &context.downloads {
                     downloads.remove_if_idle(appid).await?;
@@ -753,8 +757,8 @@ impl OperationAdapter for MvpOperations {
                 "launch_game" | "diagnose_input" => {
                     let _exclusive = runtime_lock
                         .try_lock_owned()
-                        .context("Сначала закройте текущую игру")?;
-                    let record = installed(&game).context("Сначала установите игру")?;
+                        .context("Close the running game first")?;
+                    let record = installed(&game).context("Install the game first")?;
                     let _destination =
                         DestinationOperation::acquire(destinations, record.install_dir.clone())?;
                     let result = launch(
@@ -808,7 +812,7 @@ fn host_binary() -> Result<PathBuf> {
         .join("skinos-runtime-host");
     ensure!(
         host.is_file(),
-        "Модуль запуска ещё не включён в эту сборку приложения"
+        "Launch runtime is not included in this build"
     );
     Ok(host)
 }
@@ -838,7 +842,7 @@ async fn launch(
     let input_diagnostic = request.command == "diagnose_input";
     ensure!(
         !input_diagnostic || windows,
-        "Для этой проверки выберите установленную Windows-игру через NotProton"
+        "Select a Windows game installed via NotProton for this check"
     );
     ensure!(
         record.appid == game.appid,
@@ -1063,7 +1067,7 @@ async fn launch(
     }
     ensure!(
         status.success(),
-        "Игровой движок завершился с ошибкой ({status}). Подробности — в журнале запуска"
+        "Game runtime exited with an error ({status}). See the launch log for details"
     );
     ensure!(
         if input_diagnostic {
@@ -1071,11 +1075,11 @@ async fn launch(
         } else {
             seen_running
         },
-        "Игровой движок завершился до подтверждения запуска. Откройте журнал запуска"
+        "Game runtime exited before confirming launch. Open the launch log"
     );
     ensure!(
         !host_error,
-        "Игровой движок сообщил об ошибке. Откройте журнал запуска"
+        "Game runtime reported an error. Open the launch log"
     );
     Ok(())
 }

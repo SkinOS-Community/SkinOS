@@ -10,31 +10,31 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 25) {
                 VStack(alignment: .leading, spacing: 9) {
-                    Text("Настройки")
+                    Text("Settings")
                         .font(.system(size: 27, weight: .bold, design: .rounded)).tracking(-0.8)
-                    Text("Библиотека, загрузки и запуск Windows-игр на Mac.")
+                    Text("Library, downloads, and running Windows games on Mac.")
                         .font(.system(size: 12)).foregroundStyle(Theme.muted)
                 }
                 NotificationSettingsView(service: model.notifications, signedIn: model.account != nil)
                 AppUpdateSettingsView(updates: updates, model: model)
-                SettingsCard(title: "Библиотека", symbol: "internaldrive") {
+                SettingsCard(title: "Library", symbol: "internaldrive") {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Каталог steamapps").font(.system(size: 12, weight: .medium))
+                        Text("steamapps directory").font(.system(size: 12, weight: .medium))
                         HStack(spacing: 10) {
-                            TextField("Путь к steamapps", text: $draft.steamappsDirectory)
+                            TextField("Path to steamapps", text: $draft.steamappsDirectory)
                                 .textFieldStyle(.roundedBorder).font(.system(size: 11, design: .monospaced))
-                            Button("Выбрать…", action: chooseLibrary)
+                            Button("Choose…", action: chooseLibrary)
                         }
-                        Text("Игры хранятся в common внутри этого каталога. Уже установленные игры появятся в библиотеке.")
+                        Text("Games are stored in common inside this directory. Previously installed games will appear in your library.")
                             .font(.system(size: 11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                SettingsCard(title: "Загрузки", symbol: "arrow.down.circle") {
+                SettingsCard(title: "Downloads", symbol: "arrow.down.circle") {
                     VStack(alignment: .leading, spacing: 13) {
                         HStack(alignment: .center, spacing: 18) {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Регион загрузки").font(.system(size: 12, weight: .medium))
-                                Text("Выберите регион серверов Steam или доверьте выбор Steam.")
+                                Text("Download Region").font(.system(size: 12, weight: .medium))
+                                Text("Choose a Steam server region or let Steam pick automatically.")
                                     .font(.system(size: 11)).foregroundStyle(Theme.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -42,25 +42,25 @@ struct SettingsView: View {
                             DownloadRegionPicker(selection: $draft.downloadRegionID, regions: model.downloadRegions)
                                 .frame(width: 255)
                         }
-                        Text("Изменение применяется после сохранения к новым и возобновлённым загрузкам. Чтобы сменить регион текущей загрузки, приостановите её и продолжите. Если регион недоступен, используются резервные серверы Steam.")
+                        Text("Changes apply after saving to new and resumed downloads. To switch the region for an active download, pause and resume it. If a region is unavailable, Steam fallback servers are used.")
                             .font(.system(size: 11)).foregroundStyle(Theme.muted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                SettingsCard(title: "Windows-игры", symbol: "desktopcomputer") {
+                SettingsCard(title: "Windows Games", symbol: "desktopcomputer") {
                     VStack(alignment: .leading, spacing: 18) {
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("CrossOver по умолчанию").font(.system(size: 12, weight: .medium))
-                                Text("Для каждой игры можно выбрать другую версию.")
+                                Text("Default CrossOver").font(.system(size: 12, weight: .medium))
+                                Text("You can choose a different version for each game.")
                                     .font(.system(size: 11)).foregroundStyle(Theme.muted)
                             }
                             Spacer()
-                            CrossOverPicker(selection: $draft.crossoverPath, installations: model.crossovers, inheritedLabel: "Автоматически")
+                            CrossOverPicker(selection: $draft.crossoverPath, installations: model.crossovers, inheritedLabel: "Automatic")
                                 .frame(width: 245)
                         }
                         if model.crossovers.isEmpty {
-                            Label("CrossOver не найден. Установите CrossOver или CrossOver Preview для запуска Windows-игр.", systemImage: "info.circle")
+                            Label("CrossOver not found. Install CrossOver or CrossOver Preview to run Windows games.", systemImage: "info.circle")
                                 .font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                         } else {
                             VStack(alignment: .leading, spacing: 8) {
@@ -78,7 +78,7 @@ struct SettingsView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 7) {
                                 Text("NotProton").font(.system(size: 13, weight: .semibold))
-                                Text("Встроен в клиент · обновляется вместе со SkinOS")
+                                Text("Built into the client · updates with SkinOS")
                                     .font(.system(size: 11)).foregroundStyle(Theme.muted)
                             }
                             Spacer()
@@ -90,11 +90,11 @@ struct SettingsView: View {
                     Button { model.saveSettings(draft) } label: {
                         HStack(spacing: 8) {
                             if model.isSavingSettings { ProgressView().controlSize(.small) }
-                            Text("Сохранить настройки").font(.system(size: 12, weight: .semibold))
+                            Text("Save Settings").font(.system(size: 12, weight: .semibold))
                         }.padding(.horizontal, 18).padding(.vertical, 11)
                     }.buttonStyle(AccentButtonStyle())
                         .disabled(!model.coreReady || !model.settingsLoaded || model.isSavingSettings || draft.steamappsDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Проверить установленные версии") { model.loadSettings() }
+                    Button("Rescan Installed Versions") { model.loadSettings() }
                         .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Theme.muted)
                     Spacer()
                     if let notice = model.settingsNotice {
@@ -110,7 +110,7 @@ struct SettingsView: View {
 
     private func chooseLibrary() {
         let panel = NSOpenPanel()
-        panel.title = "Выберите каталог steamapps"
+        panel.title = "Select steamapps directory"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
@@ -136,31 +136,31 @@ struct GameSettingsView: View {
         VStack(spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("СВОЙСТВА ИГРЫ").font(.system(size: 9, weight: .semibold)).tracking(1.4).foregroundStyle(Theme.muted)
+                    Text("GAME PROPERTIES").font(.system(size: 9, weight: .semibold)).tracking(1.4).foregroundStyle(Theme.muted)
                     Text(game.name).font(.system(size: 23, weight: .bold, design: .rounded)).lineLimit(2)
                 }
                 Spacer()
                 Button { model.gameForSettings = nil } label: { Image(systemName: "xmark").font(.system(size: 12)) }
-                    .buttonStyle(.plain).accessibilityLabel("Закрыть свойства игры")
+                    .buttonStyle(.plain).accessibilityLabel("Close game properties")
             }.padding(25)
             Divider().overlay(Theme.divider)
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    SettingsCard(title: "Запуск", symbol: "play.circle") {
+                    SettingsCard(title: "Launch", symbol: "play.circle") {
                         VStack(alignment: .leading, spacing: 16) {
                             HStack {
-                                Text(game.isInstalled ? "Установленная версия" : "Версия игры").font(.system(size: 12))
+                                Text(game.isInstalled ? "Installed version" : "Game version").font(.system(size: 12))
                                 Spacer()
-                                Text(game.installedVersion?.downloadLabel ?? (game.isInstalled ? "Определяется по файлам игры" : "Выбирается при установке"))
+                                Text(game.installedVersion?.downloadLabel ?? (game.isInstalled ? "Detected from game files" : "Chosen during installation"))
                                     .font(.system(size: 12)).foregroundStyle(Theme.muted)
                             }
-                            Text(game.isInstalled ? "Обновления сохраняют установленную версию. Чтобы выбрать другую платформу, удалите игру и установите её заново." : "При установке можно выбрать macOS или Windows, если у игры есть обе версии.")
+                            Text(game.isInstalled ? "Updates preserve the installed version. To switch platforms, uninstall the game and reinstall it." : "During installation, you can choose macOS or Windows if the game supports both.")
                                 .font(.system(size: 10)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                             VStack(alignment: .leading, spacing: 9) {
-                                Text("Параметры запуска").font(.system(size: 12))
-                                TextField("Например: -windowed", text: $draft.launchArguments)
+                                Text("Launch Options").font(.system(size: 12))
+                                TextField("For example: -windowed", text: $draft.launchArguments)
                                     .textFieldStyle(.roundedBorder).font(.system(size: 12, design: .monospaced))
-                                Text("Дополнительные аргументы для этой игры. Пути с пробелами заключайте в кавычки.")
+                                Text("Extra arguments for this game. Wrap paths containing spaces in quotes.")
                                     .font(.system(size: 10)).foregroundStyle(Theme.muted)
                             }
                         }
@@ -169,19 +169,19 @@ struct GameSettingsView: View {
                         SettingsCard(title: "CrossOver", symbol: "desktopcomputer") {
                             VStack(alignment: .leading, spacing: 18) {
                                 HStack {
-                                    Text("Приложение").font(.system(size: 12))
+                                    Text("Application").font(.system(size: 12))
                                     Spacer()
-                                    CrossOverPicker(selection: $draft.crossoverPath, installations: model.crossovers, inheritedLabel: "Из настроек SkinOS")
+                                    CrossOverPicker(selection: $draft.crossoverPath, installations: model.crossovers, inheritedLabel: "From SkinOS Settings")
                                         .frame(width: 225)
                                 }
-                                Text("У каждой версии CrossOver отдельная среда. При первом переключении настройки и сохранения копируются; затем прогресс хранится отдельно.")
+                                Text("Each CrossOver version has a separate prefix. On first switch, settings and saves are copied; afterward progress is stored separately.")
                                     .font(.system(size: 10)).foregroundStyle(Theme.muted)
                                     .fixedSize(horizontal: false, vertical: true)
                                 HStack {
-                                    Text("Графика").font(.system(size: 12))
+                                    Text("Graphics").font(.system(size: 12))
                                     Spacer()
-                                    Picker("Графика", selection: $draft.graphics) {
-                                        Text("Автоматически").tag("auto")
+                                    Picker("Graphics", selection: $draft.graphics) {
+                                        Text("Automatic").tag("auto")
                                         Text("D3DMetal").tag("d3dmetal")
                                         Text("DXMT").tag("dxmt")
                                         Text("DXVK").tag("dxvk")
@@ -189,26 +189,26 @@ struct GameSettingsView: View {
                                     }.labelsHidden().frame(width: 225)
                                 }
                                 HStack {
-                                    Text("Синхронизация").font(.system(size: 12))
+                                    Text("Synchronization").font(.system(size: 12))
                                     Spacer()
-                                    Picker("Синхронизация", selection: $draft.sync) {
-                                        Text("Автоматически").tag("auto")
+                                    Picker("Synchronization", selection: $draft.sync) {
+                                        Text("Automatic").tag("auto")
                                         Text("MSync").tag("msync")
-                                        Text("Без ускорения").tag("none")
+                                        Text("Default (None)").tag("none")
                                     }.labelsHidden().frame(width: 225)
                                 }
-                                Toggle("Высокое разрешение Retina", isOn: $draft.highResolution)
+                                Toggle("High-Resolution Retina Mode", isOn: $draft.highResolution)
                                     .font(.system(size: 12)).toggleStyle(.switch).controlSize(.small)
-                                Toggle("Steam Input · экспериментально", isOn: $draft.steamInput)
+                                Toggle("Steam Input · experimental", isOn: $draft.steamInput)
                                     .font(.system(size: 12)).toggleStyle(.switch).controlSize(.small)
-                                    .help("Управление геймпадом через Steam Input для этой игры.")
+                                    .help("Gamepad control via Steam Input for this game.")
                                 if draft.steamInput {
-                                    Text("Подключите один контроллер до запуска игры. Повторное подключение контроллера той же модели восстанавливается автоматически. Поддержка вибрации зависит от игры и контроллера.")
+                                    Text("Connect one controller before launching the game. Reconnecting the same controller model recovers automatically. Rumble support depends on the game and controller.")
                                         .font(.system(size: 10)).foregroundStyle(Theme.muted)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 if model.crossovers.isEmpty {
-                                    Text("Для запуска нужен установленный CrossOver или CrossOver Preview.")
+                                    Text("CrossOver or CrossOver Preview must be installed to launch.")
                                         .font(.system(size: 11)).foregroundStyle(.orange)
                                 }
                             }
@@ -229,12 +229,12 @@ struct GameSettingsView: View {
             }
             Divider().overlay(Theme.divider)
             HStack {
-                Text("Применяются при следующем запуске").font(.system(size: 10)).foregroundStyle(Theme.muted)
+                Text("Applied on next launch").font(.system(size: 10)).foregroundStyle(Theme.muted)
                 Spacer()
                 Button { model.saveGameSettings(draft, for: game) } label: {
                     HStack(spacing: 8) {
                         if model.isSavingGameSettings || model.loadingGameSettings.contains(game.id) { ProgressView().controlSize(.small) }
-                        Text("Сохранить").font(.system(size: 12, weight: .semibold))
+                        Text("Save").font(.system(size: 12, weight: .semibold))
                     }.padding(.horizontal, 23).padding(.vertical, 11)
                 }.buttonStyle(AccentButtonStyle())
                     .disabled(!model.coreReady || model.isSavingGameSettings || model.loadingGameSettings.contains(game.id))
@@ -256,7 +256,7 @@ struct CrossOverPicker: View {
             Text(inheritedLabel).tag("")
             ForEach(installations) { installation in Text(installation.label).tag(installation.path) }
             if !selection.isEmpty, !installations.contains(where: { $0.path == selection }) {
-                Text("Недоступен: \(URL(fileURLWithPath: selection).deletingPathExtension().lastPathComponent)").tag(selection)
+                Text("Unavailable: \(URL(fileURLWithPath: selection).deletingPathExtension().lastPathComponent)").tag(selection)
             }
         }.labelsHidden()
     }

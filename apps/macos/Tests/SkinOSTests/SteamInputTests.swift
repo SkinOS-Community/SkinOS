@@ -33,7 +33,7 @@ struct SteamInputTests {
                        "payload": ["appid": 629520, "state": "authenticating", "steamid": NSNull()]])
         #expect(model.steamInputErrors[629520] == nil)
         model.receive(["event": "steam_input_diagnostics", "id": id, "payload": report()])
-        #expect(model.steamInputReports[629520]?.controllerDescription == "Контроллеры не подключены")
+        #expect(model.steamInputReports[629520]?.controllerDescription == "No controllers connected")
         #expect(model.steamInputReports[629520]?.physicalDeviceVerified == false)
         #expect(model.steamInputReports[629520]?.apiInitialized == true)
         #expect(model.steamInputBusy)
@@ -48,7 +48,7 @@ struct SteamInputTests {
         model.launchPhases[42] = "running"
         model.diagnoseSteamInput(for: game())
         #expect(!model.steamInputBusy)
-        #expect(model.steamInputBlockReason(for: game()) == "Закройте запущенную игру перед проверкой.")
+        #expect(model.steamInputBlockReason(for: game()) == "Close the running game before checking.")
         model.launchPhases = [:]
         model.diagnoseSteamInput(for: game())
         model.diagnoseSteamInput(for: game(42))
@@ -103,8 +103,8 @@ struct SteamInputTests {
         #expect(parsed?.fixture == true)
         #expect(parsed?.physicalDeviceVerified == false)
         #expect(parsed?.devices.first?.mappingDescription == "Steam Input → XInput 1")
-        #expect(parsed?.devices.first?.bindingRevisionDescription == "Ревизия раскладки API: 4.2")
-        #expect(parsed?.controllerDescription.contains("Тестовые данные") == true)
+        #expect(parsed?.devices.first?.bindingRevisionDescription == "API binding revision: 4.2")
+        #expect(parsed?.controllerDescription.contains("Fixture data") == true)
     }
 
     @Test func unavailableRevisionDoesNotInventZeroRevisionOrMissingLayout() {
@@ -121,7 +121,7 @@ struct SteamInputTests {
             #expect(device?.bindingRevisionAvailable == false)
             #expect(device?.bindingMajor == nil)
             #expect(device?.bindingMinor == nil)
-            #expect(device?.bindingRevisionDescription == "Ревизия не предоставлена")
+            #expect(device?.bindingRevisionDescription == "Revision not provided")
         }
     }
 
@@ -131,7 +131,7 @@ struct SteamInputTests {
             ["handle": "123", "gamepad_index": 0, "binding_loaded": true, "binding_major": 3, "binding_minor": 7]]]]
         let device = SteamInputReport(json: payload)?.devices.first
         #expect(device?.bindingRevisionAvailable == true)
-        #expect(device?.bindingRevisionDescription == "Ревизия раскладки API: 3.7")
+        #expect(device?.bindingRevisionDescription == "API binding revision: 3.7")
     }
 
     @Test func savedGameSettingsInvalidateCompletedReportButIdenticalRefreshDoesNot() {
@@ -167,13 +167,13 @@ struct SteamInputTests {
         model.launchPhases[629520] = "running"
         model.receive(["event": "steam_input_status", "id": "game-input-test", "payload": [
             "appid": 629520, "steamid": model.account!.id, "state": "failed",
-            "message": "Контроллер отключён", "game_continues": true]])
+            "message": "Controller disconnected", "game_continues": true]])
         #expect(model.launchPhases[629520] == "running")
         #expect(model.gameRequests["game-input-test"] == 629520)
-        #expect(model.steamInputErrors[629520] == "Контроллер отключён")
+        #expect(model.steamInputErrors[629520] == "Controller disconnected")
         model.receive(["event": "steam_input_status", "id": "game-input-test", "payload": [
             "appid": 629520, "steamid": "foreign-account", "state": "failed", "message": "Wrong owner"]])
-        #expect(model.steamInputErrors[629520] == "Контроллер отключён")
+        #expect(model.steamInputErrors[629520] == "Controller disconnected")
     }
 
     @Test func reconnectStatusKeepsGameRunningAndDoesNotEraseAnUnrelatedError() {
@@ -181,8 +181,8 @@ struct SteamInputTests {
         model.gameRequests["game-input-test"] = 629520
         model.requestCommands["game-input-test"] = "launch_game"
         model.launchPhases[629520] = "running"
-        model.steamInputErrors[629520] = "Предыдущая ошибка ввода"
-        model.errorMessage = "Ошибка загрузки другой игры"
+        model.steamInputErrors[629520] = "Previous input error"
+        model.errorMessage = "Another game download error"
         for state in ["disconnected", "waiting_reconnect", "reconnecting", "reconnected"] {
             model.receive(["event": "steam_input_status", "id": "game-input-test", "payload": [
                 "appid": 629520, "steamid": model.account!.id, "state": state,
@@ -192,7 +192,7 @@ struct SteamInputTests {
         }
         #expect(model.steamInputErrors[629520] == nil)
         #expect(model.steamInputMessages[629520] == "reconnected")
-        #expect(model.errorMessage == "Ошибка загрузки другой игры")
+        #expect(model.errorMessage == "Another game download error")
     }
 
     @Test func changedGlobalRuntimeRejectsPendingReportEvenAfterSettingsAreRestored() {

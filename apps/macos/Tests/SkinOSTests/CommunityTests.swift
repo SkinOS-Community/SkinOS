@@ -86,7 +86,7 @@ struct CommunityTests {
         model.receive(["event": "launch_status", "payload": ["appid": 42, "state": "exited"]])
         model.receive(["id": "stop-request", "event": "error", "payload": ["appid": 42, "code": "stop_failed", "message": "Process already exited"]])
         #expect(model.launchPhases[42] == "exited")
-        #expect(model.launchStates[42] == "Игра закрыта")
+        #expect(model.launchStates[42] == "Game closed")
         model.launchPhases[42] = "stopping"
         model.requestCommands["second-stop"] = "stop_game"
         model.receive(["id": "second-stop", "event": "error", "payload": ["appid": 42, "code": "stop_failed", "message": "Termination refused"]])

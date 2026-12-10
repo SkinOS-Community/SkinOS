@@ -22,15 +22,15 @@ struct DownloadFailurePresentationTests {
     }
 
     @Test func knownTransportFailuresOfferRetryAndPreserveOriginalDiagnostic() {
-        for raw in ["Steam request timed out", "Не удалось получить файлы игры: request timed out"] {
+        for raw in ["Steam request timed out", "Failed to fetch game files: request timed out"] {
             let failure = DownloadFailurePresentation(raw)
             #expect(failure.cause == .timeout)
             #expect(failure.action == .retry)
             #expect(failure.diagnostic == raw)
         }
         for raw in ["Steam returned no usable HTTPS content servers",
-                    "Не удалось получить файлы игры: connection failed",
-                    "Не удалось получить файлы игры: content transfer interrupted"] {
+                    "Failed to fetch game files: connection failed",
+                    "Failed to fetch game files: content transfer interrupted"] {
             let failure = DownloadFailurePresentation(raw)
             #expect(failure.cause == .connection)
             #expect(failure.action == .retry)
@@ -39,16 +39,16 @@ struct DownloadFailurePresentationTests {
     }
 
     @Test func diskSpaceAndCoreFailureHaveDifferentRecoveryActions() {
-        let space = DownloadFailurePresentation("Недостаточно места: нужно дополнительно 512 МБ, доступно 12 МБ")
+        let space = DownloadFailurePresentation("Insufficient space: need 512 MB more, 12 MB available")
         #expect(space.cause == .diskSpace)
         #expect(space.action == .freeSpace)
-        let disconnected = DownloadFailurePresentation("Нет соединения с SkinOS Core. Перезапустите приложение.")
+        let disconnected = DownloadFailurePresentation("No connection to SkinOS Core. Restart the app.")
         #expect(disconnected.cause == .coreUnavailable)
         #expect(disconnected.action == .restartClient)
     }
 
     @Test func unknownOrMissingReasonsDoNotInventDiagnosis() {
-        for raw in ["Steam result 15", "Лицензия не проверялась", "HTTP 403", "Unexpected private fixture error"] {
+        for raw in ["Steam result 15", "License was not checked", "HTTP 403", "Unexpected private fixture error"] {
             let failure = DownloadFailurePresentation(raw)
             #expect(failure.cause == .unknown)
             #expect(failure.action == .inspectDetails)

@@ -81,7 +81,7 @@ final class AppModel: ObservableObject {
     @Published var launchStates: [Int: String] = [:]
     @Published var qrURL: String?
     @Published var guardRequired = false
-    @Published var guardMessage = "Введите код Steam Guard"
+    @Published var guardMessage = "Enter Steam Guard code"
     @Published var isAuthenticating = false
     @Published var isRefreshing = false
     @Published var coreReady = false
@@ -93,7 +93,7 @@ final class AppModel: ObservableObject {
     var hasAuthenticatedAccount = false
     var commandSink: ((String, [String: Any]) -> String?)?
     private var reconnectCountdown: Task<Void, Never>?
-    @Published var authMessage = "Войдите в свой Steam-аккаунт"
+    @Published var authMessage = "Sign in to your Steam account"
     @Published var errorMessage: String?
     @Published var isShowingLogin = false
     @Published var libraryIsCached = false
@@ -184,7 +184,7 @@ final class AppModel: ObservableObject {
             self.isSavingGameSettings = false
             self.loadingGameSettings = []
             for appID in self.loadingGameLogs {
-                self.gameLogErrors[appID] = "Соединение с SkinOS Core прервано."
+                self.gameLogErrors[appID] = "Connection to SkinOS Core was lost."
             }
             self.uninstallingGames = []
             self.uninstallRequests = [:]
@@ -197,8 +197,8 @@ final class AppModel: ObservableObject {
             self.downloadQueueRequests = []
             self.downloadLimitRequests = []
             if self.account != nil {
-                self.noticesError = "Соединение с SkinOS Core прервано. Перезапустите приложение."
-                self.downloadQueueError = "Нет соединения с SkinOS Core. Перезапустите приложение."
+                self.noticesError = "Connection to SkinOS Core was lost. Restart the app."
+                self.downloadQueueError = "No connection to SkinOS Core. Restart the app."
             }
             self.pendingDownloadControls = []
             self.pendingEnqueueGames = []
@@ -210,10 +210,10 @@ final class AppModel: ObservableObject {
             self.latestGameLogRequests = [:]
             for appID in self.downloads.keys where self.downloads[appID]?.isActive == true {
                 self.downloads[appID]?.failed = true
-                self.downloads[appID]?.message = "Соединение прервано. Повторите загрузку после перезапуска."
+                self.downloads[appID]?.message = "Connection lost. Retry the download after restarting."
             }
             self.launchPhases = self.launchPhases.mapValues { _ in "failed" }
-            self.errorMessage = "SkinOS Core завершился (код \(code)). Перезапустите приложение."
+            self.errorMessage = "SkinOS Core exited (code \(code)). Restart the app."
         }
         do { try connection.start() } catch { errorMessage = error.localizedDescription }
     }
@@ -224,7 +224,7 @@ final class AppModel: ObservableObject {
     func send(_ command: String, payload: [String: Any] = [:]) -> String? {
         let sentID = commandSink.map { $0(command, payload) } ?? connection.send(command, payload: payload)
         guard let id = sentID else {
-            errorMessage = "Нет соединения с SkinOS Core. Перезапустите приложение."
+            errorMessage = "No connection to SkinOS Core. Restart the app."
             isAuthenticating = false
             isRefreshing = false
             return nil
@@ -240,7 +240,7 @@ final class AppModel: ObservableObject {
         guardRequired = false
         isShowingLogin = true
         isAuthenticating = true
-        authMessage = "Готовим защищённый вход…"
+        authMessage = "Preparing secure sign-in…"
         send("login_qr")
     }
 
@@ -249,12 +249,12 @@ final class AppModel: ObservableObject {
         errorMessage = nil
         guardRequired = false
         isAuthenticating = true
-        authMessage = "Подключаемся к Steam…"
+        authMessage = "Connecting to Steam…"
         send("login_password", payload: ["account_name": accountName, "password": password])
     }
 
     func submitGuard(_ code: String) {
-        authMessage = "Проверяем Steam Guard…"
+        authMessage = "Verifying Steam Guard…"
         send("submit_guard", payload: ["code": code])
     }
 
@@ -281,7 +281,7 @@ final class AppModel: ObservableObject {
         games = []
         selectedGameID = nil
         isAuthenticating = true
-        authMessage = "Подключаем \(savedAccount.displayName)…"
+        authMessage = "Connecting \(savedAccount.displayName)…"
         send("restore_session", payload: ["steamid": savedAccount.id])
     }
 
@@ -295,7 +295,7 @@ final class AppModel: ObservableObject {
         qrURL = nil
         guardRequired = false
         isAuthenticating = false
-        authMessage = "Войдите в свой Steam-аккаунт"
+        authMessage = "Sign in to your Steam account"
     }
 
     func retryConnection() {
@@ -365,9 +365,11 @@ final class AppModel: ObservableObject {
     }
 
     func launchButtonTitle(_ game: SteamGame) -> String {
-        if launchPhases[game.id] == "running" { return "Игра запущена" }
-        if launchPhases[game.id] == "finishing" { return "Завершаем…" }
-        return launchIsActive(game) ? "Запуск…" : "Играть"
+        if launchPhases[game.id] == "syncing" { return "Syncing Cloud…" }
+        if launchPhases[game.id] == "cloud_conflict" { return "Cloud Conflict…" }
+        if launchPhases[game.id] == "running" { return "Running" }
+        if launchPhases[game.id] == "finishing" { return "Closing…" }
+        return launchIsActive(game) ? "Launching…" : "Play"
     }
 
     func launchIsActive(_ game: SteamGame) -> Bool {
@@ -379,21 +381,21 @@ final class AppModel: ObservableObject {
         if let id = send("stop_game", payload: ["appid": game.id]) {
             gameRequests[id] = game.id
             launchPhases[game.id] = "stopping"
-            launchStates[game.id] = "Завершаем игру…"
+            launchStates[game.id] = "Stopping game…"
         }
     }
 
     func launch(_ game: SteamGame) {
         guard !launchIsActive(game) else { return }
-        guard !steamInputBusy else { errorMessage = "Дождитесь завершения проверки Steam Input."; return }
+        guard !steamInputBusy else { errorMessage = "Wait for the Steam Input check to finish."; return }
         guard !uninstallingGames.contains(game.id) else { return }
         guard account != nil else { isShowingLogin = true; return }
-        guard coreReady else { errorMessage = "Нет соединения с SkinOS Core. Перезапустите приложение."; return }
+        guard coreReady else { errorMessage = "No connection to SkinOS Core. Restart the app."; return }
         errorMessage = nil
         steamInputErrors[game.id] = nil
         steamInputMessages[game.id] = nil
         steamInputFeedbackErrors[game.id] = nil
-        launchStates[game.id] = "Подготовка запуска…"
+        launchStates[game.id] = "Preparing launch…"
         launchPhases[game.id] = "starting"
         if let id = send("launch_game", payload: ["appid": game.id]) {
             gameRequests[id] = game.id
@@ -447,7 +449,7 @@ final class AppModel: ObservableObject {
             settingsLoaded = true
             if let requestID, requestID == settingsRequest {
                 isSavingSettings = false
-                settingsNotice = "Настройки сохранены"
+                settingsNotice = "Settings saved"
                 settingsRequest = nil
             }
             if let requestID { requestCommands.removeValue(forKey: requestID) }
@@ -459,7 +461,7 @@ final class AppModel: ObservableObject {
             loadingGameSettings.remove(appID)
             if let requestID, requestID == gameSettingsRequest {
                 isSavingGameSettings = false
-                gameSettingsNotice = "Настройки сохранены. Применятся при следующем запуске."
+                gameSettingsNotice = "Settings saved. Changes will apply on next launch."
                 gameSettingsRequest = nil
             }
             if let requestID { requestCommands.removeValue(forKey: requestID); gameRequests.removeValue(forKey: requestID) }
@@ -472,7 +474,7 @@ final class AppModel: ObservableObject {
                 games[index].availableBuildID = item["available_build_id"] as? String ?? games[index].availableBuildID
             }
             let count = updates.filter { $0["update_available"] as? Bool == true }.count
-            updatesNotice = updates.isEmpty ? "Нет установленных игр для проверки" : count == 0 ? "Установлены последние версии" : "Доступно обновлений: \(count)"
+            updatesNotice = updates.isEmpty ? "No installed games to check" : count == 0 ? "All installed games are up to date" : "Updates available: \(count)"
             if let requestID { updateRequests.remove(requestID) }
             isCheckingUpdates = !updateRequests.isEmpty
             if let requestID { requestCommands.removeValue(forKey: requestID) }
@@ -492,7 +494,7 @@ final class AppModel: ObservableObject {
                     showReconnectCountdown(nil)
                     steamConnected = false; isAuthenticating = true; isRefreshing = true
                     isReconnecting = payload["reconnecting"] as? Bool ?? false
-                    authMessage = isReconnecting ? "Восстанавливаем подключение к Steam…" : "Подключаемся к Steam…"
+                    authMessage = isReconnecting ? "Reconnecting to Steam…" : "Connecting to Steam…"
                     if account == nil, let row = payload["account"] as? [String: Any],
                        let steamID = row["steamid"] as? String, let name = row["account_name"] as? String {
                         account = SteamAccount(id: steamID, accountName: name, displayName: name, avatarURL: nil)
@@ -515,18 +517,18 @@ final class AppModel: ObservableObject {
                     libraryIsCached = false
                     isRefreshing = false
                     isAuthenticating = false
-                    authMessage = "Войдите в свой Steam-аккаунт"
+                    authMessage = "Sign in to your Steam account"
                 case "disconnected", "reconnecting":
                     steamConnected = false
                     isReconnecting = state == "reconnecting" || payload["retry_in_seconds"] is NSNumber
                     isAuthenticating = false; isRefreshing = false
                     libraryIsCached = true
                     showReconnectCountdown((payload["retry_in_seconds"] as? NSNumber)?.intValue)
-                    authMessage = isReconnecting ? "Соединение со Steam прервано. Подключимся автоматически." : "Подключение к Steam остановлено."
+                    authMessage = isReconnecting ? "Connection to Steam lost. Reconnecting automatically." : "Steam connection stopped."
                 case "auth_required":
                     cancelReconnectDisplay(); steamConnected = false; needsFreshLogin = true
                     isAuthenticating = false; isRefreshing = false; libraryIsCached = true
-                    authMessage = "Сеанс Steam завершён. Войдите заново."
+                    authMessage = "Steam session ended. Sign in again."
                     errorMessage = nil
                 case "authenticated":
                     steamConnected = true
@@ -539,19 +541,19 @@ final class AppModel: ObservableObject {
                 hasAttemptedAutoLogin = true
                 if payload["state"] as? String == "signed_out", payload["auto_login_disabled"] as? Bool != true, !savedAccounts.isEmpty {
                     isAuthenticating = true
-                    authMessage = "Подключаем последний аккаунт Steam…"
+                    authMessage = "Connecting last Steam account…"
                     send("auto_login")
                 }
             }
         case "auth_qr":
             qrURL = payload["url"] as? String
             isAuthenticating = true
-            authMessage = "Отсканируйте QR-код в мобильном приложении Steam"
+            authMessage = "Scan the QR code in the Steam mobile app"
         case "guard_required":
             let type = payload["kind"] as? String ?? payload["type"] as? String ?? "code"
             guardRequired = !type.contains("confirmation")
             guardMessage = payload["message"] as? String ?? (type.contains("confirmation")
-                ? "Подтвердите вход в мобильном приложении Steam" : "Введите код Steam Guard")
+                ? "Confirm sign-in in the Steam mobile app" : "Enter Steam Guard code")
             authMessage = guardMessage
         case "authenticated":
             let name = payload["account_name"] as? String ?? "Steam"
@@ -567,7 +569,7 @@ final class AppModel: ObservableObject {
             guardRequired = false
             qrURL = nil
             isShowingLogin = false
-            authMessage = "Подключено к Steam"
+            authMessage = "Connected to Steam"
             errorMessage = nil
             isRefreshing = true
             notifications.activate(account: steamID)
@@ -605,7 +607,7 @@ final class AppModel: ObservableObject {
         case "install_complete":
             guard let appID = payload["appid"] as? Int else { return }
             var download = downloads[appID] ?? GameDownload(id: appID)
-            download.complete = true; download.failed = false; download.progress = 1; download.phase = "Готово"
+            download.complete = true; download.failed = false; download.progress = 1; download.phase = "Complete"
             download.bytesPerSecond = 0; download.etaSeconds = 0
             if !downloadQueueReady { downloads[appID] = download }
             if let index = games.firstIndex(where: { $0.id == appID }) {
@@ -619,11 +621,21 @@ final class AppModel: ObservableObject {
             if state == "exited", let requestID, requestCommands[requestID] == "launch_game",
                gameRequests[requestID] == appID {
                 launchPhases[appID] = "finishing"
-                launchStates[appID] = "Игра закрыта. Завершаем сеанс…"
+                launchStates[appID] = "Game closed. Ending session…"
                 break
             }
             launchPhases[appID] = state
-            let labels = ["authenticating": "Подключаем аккаунт…", "authenticated": "Аккаунт подключён", "starting": "Запускаем игру…", "running": "Игра запущена", "stopping": "Завершаем игру…", "exited": "Игра закрыта", "failed": "Не удалось запустить игру"]
+            let labels = [
+                "authenticating": "Connecting account…",
+                "authenticated": "Account connected",
+                "syncing": "Syncing Steam Cloud saves…",
+                "cloud_conflict": "Steam Cloud save conflict",
+                "starting": "Launching game…",
+                "running": "Game running",
+                "stopping": "Stopping game…",
+                "exited": "Game closed",
+                "failed": "Failed to launch game",
+            ]
             launchStates[appID] = payload["message"] as? String ?? labels[state] ?? state
             if state == "failed" { notifyLaunchFailure(appID) }
         case "operation_complete":
@@ -631,7 +643,7 @@ final class AppModel: ObservableObject {
                 if ["install_game", "update_game"].contains(requestCommands[requestID] ?? "") { pendingEnqueueGames.remove(appID) }
                 if requestCommands[requestID] == "launch_game", launchPhases[appID] != "failed" {
                     launchPhases[appID] = "exited"
-                    launchStates[appID] = "Игра закрыта"
+                    launchStates[appID] = "Game closed"
                 }
                 gameRequests.removeValue(forKey: requestID)
                 requestCommands.removeValue(forKey: requestID)
@@ -640,12 +652,12 @@ final class AppModel: ObservableObject {
             let code = payload["code"] as? String ?? "unknown"
             if ["auth_required", "no_session", "session_not_found"].contains(code) {
                 cancelReconnectDisplay(); needsFreshLogin = true; steamConnected = false
-                authMessage = "Войдите в Steam заново через QR-код"
+                authMessage = "Sign in to Steam again via QR code"
                 errorMessage = nil
             } else if ["not_authenticated"].contains(code), account == nil {
-                authMessage = "Войдите в свой Steam-аккаунт"
+                authMessage = "Sign in to your Steam account"
             } else {
-                errorMessage = payload["message"] as? String ?? "Steam не смог выполнить запрос."
+                errorMessage = payload["message"] as? String ?? "Steam could not complete the request."
             }
             isAuthenticating = false
             isRefreshing = false
@@ -664,12 +676,12 @@ final class AppModel: ObservableObject {
                 }
                 if command == "stop_game" {
                     if launchPhases[appID] == "stopping" {
-                        launchStates[appID] = errorMessage ?? "Не удалось завершить игру"
+                        launchStates[appID] = errorMessage ?? "Failed to stop game"
                         launchPhases[appID] = "running"
                     }
                 }
                 if command == "launch_game" {
-                    launchStates[appID] = errorMessage ?? "Не удалось запустить игру"
+                    launchStates[appID] = errorMessage ?? "Failed to launch game"
                     launchPhases[appID] = "failed"
                     notifyLaunchFailure(appID)
                 }
