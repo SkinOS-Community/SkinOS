@@ -1165,6 +1165,7 @@ mod tests {
             appid: legacy.appid,
             name: "Fresh identity".into(),
             img_icon_url: None,
+            header_image: None,
             app_type: Some("game".into()),
             installdir: Some("Fresh folder".into()),
             launch: vec![steam_cm_protocol::LaunchEntry {
@@ -1214,6 +1215,7 @@ mod tests {
                 appid: cached.appid,
                 name: cached.name.clone(),
                 img_icon_url: None,
+                header_image: None,
                 app_type: Some("game".into()),
                 installdir: cached.installdir.clone(),
                 launch: vec![steam_cm_protocol::LaunchEntry {
