@@ -45,8 +45,10 @@ fn resolve(request: &Value, home: &Path) -> Result<Vec<PathBuf>, String> {
         if !applies_to_mac(file)? {
             continue;
         }
-        let mut root = required_string(file, "root")?.to_owned();
-        let mut path = file["path"].as_str().unwrap_or("").to_owned();
+        let original_root = required_string(file, "root")?.to_owned();
+        let mut root = original_root.clone();
+        let raw_path = file["path"].as_str().unwrap_or("");
+        let mut path = strip_windows_root_backslash(raw_path, &original_root).to_owned();
         let matching: Vec<_> = overrides
             .iter()
             .copied()
@@ -65,7 +67,7 @@ fn resolve(request: &Value, home: &Path) -> Result<Vec<PathBuf>, String> {
                 return Err("Unsupported Steam Auto-Cloud OS comparison".into());
             }
             root = required_string(over, "useinstead")?.to_owned();
-            path = override_path(&path, over)?;
+            path = override_path(&path, over, &original_root)?;
         }
         let Some(base) = root_base(&root, request, &home)? else {
             continue;
@@ -170,7 +172,31 @@ fn applies_to_mac(rule: &Value) -> Result<bool, String> {
         }))
 }
 
-fn override_path(original: &str, over: &Value) -> Result<String, String> {
+fn is_windows_root(root: &str) -> bool {
+    matches!(
+        root.to_ascii_lowercase().as_str(),
+        "winmydocuments"
+            | "winappdatalocal"
+            | "winappdatalocallow"
+            | "winappdataroaming"
+            | "winsavedgames"
+            | "windowshome"
+    )
+}
+
+/// Steamworks Windows Auto-Cloud rules sometimes use a single leading `\` for a
+/// root-relative subdirectory (e.g. `\Studio\Game\`). Never strip UNC `\\` or `/`.
+fn strip_windows_root_backslash<'a>(value: &'a str, root: &str) -> &'a str {
+    if is_windows_root(root)
+        && let Some(rest) = value.strip_prefix('\\')
+        && !rest.starts_with('\\')
+    {
+        return rest;
+    }
+    value
+}
+
+fn override_path(original: &str, over: &Value, original_root: &str) -> Result<String, String> {
     // Validate every supplied path, including replaced portions, so an override
     // cannot hide traversal in otherwise discarded input.
     relative_path(original)?;
@@ -193,7 +219,8 @@ fn override_path(original: &str, over: &Value) -> Result<String, String> {
             .join("/")
     };
     for transform in numbered_entries(&over["pathtransforms"], "pathtransforms")? {
-        let find = required_string(transform, "find")?.replace('\\', "/");
+        let find = strip_windows_root_backslash(required_string(transform, "find")?, original_root)
+            .replace('\\', "/");
         let replace = required_string(transform, "replace")?.replace('\\', "/");
         let find_path = relative_path(&find)?;
         relative_path(&replace)?;
@@ -633,6 +660,20 @@ mod tests {
             roots,
             vec![f.0.join("Library/Application Support/com.studio.game")]
         );
+        let leading_backslash = f.resolve(json!({
+            "savefiles":{"0":{"root":"WinAppDataLocalLow","path":"\\Studio\\Game\\"}},
+            "rootoverrides":{"0":{"root":"WinAppDataLocalLow","os":"MacOS","oscompare":"=","useinstead":"MacAppSupport","addpath":""}}
+        })).unwrap();
+        assert_eq!(
+            leading_backslash,
+            vec![f.0.join("Library/Application Support/Studio/Game")]
+        );
+        for unsafe_win_path in ["\\\\server\\Game", "\\..\\Game", "/tmp/Game"] {
+            assert!(f.resolve(json!({
+                "savefiles":{"0":{"root":"WinAppDataLocalLow","path":unsafe_win_path}},
+                "rootoverrides":{"0":{"root":"WinAppDataLocalLow","os":"MacOS","oscompare":"=","useinstead":"MacAppSupport","addpath":""}}
+            })).is_err(), "accepted unsafe Windows Auto-Cloud path: {unsafe_win_path}");
+        }
     }
 
     #[test]
