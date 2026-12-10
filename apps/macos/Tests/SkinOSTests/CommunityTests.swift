@@ -79,6 +79,42 @@ struct CommunityTests {
         #expect(model.filteredGames.isEmpty)
     }
 
+    @Test func toolsAreHiddenFromDefaultLibraryAndFilteredIntoToolsTab() {
+        let model = AppModel()
+        model.games = [
+            ["appid": 20920, "name": "The Witcher 2", "app_type": "game", "windows_supported": true, "macos_supported": true],
+            ["appid": 20930, "name": "The Witcher 2: Bonus Content", "app_type": "tool", "windows_supported": true],
+        ].compactMap(SteamGame.init(json:))
+        #expect(model.filteredGames.map(\.id) == [20920])
+        model.filter = .windows
+        #expect(model.filteredGames.map(\.id) == [20920])
+        model.filter = .tools
+        #expect(model.filteredGames.map(\.id) == [20930])
+    }
+
+    @Test func dlcsParseAndToggleEnabledState() {
+        let model = AppModel()
+        var commands: [(String, [String: Any])] = []
+        model.commandSink = { cmd, payload in commands.append((cmd, payload)); return "req-1" }
+        model.games = [
+            [
+                "appid": 292030,
+                "name": "The Witcher 3",
+                "app_type": "game",
+                "windows_supported": true,
+                "installed_dir": "/games/Witcher3",
+                "dlcs": [
+                    ["appid": 378649, "name": "Blood and Wine", "header_url": "https://cdn.akamai.steamstatic.com/steam/apps/378649/header.jpg", "depot_ids": [378649], "installed": true, "enabled": true]
+                ],
+            ],
+        ].compactMap(SteamGame.init(json:))
+        #expect(!model.games[0].needsDLCApply)
+        model.setDLCEnabled(model.games[0].dlcs[0], enabled: false, for: model.games[0])
+        #expect(model.games[0].dlcs[0].enabled == false)
+        #expect(model.games[0].needsDLCApply)
+        #expect(commands.last?.0 == "set_dlc_enabled")
+    }
+
     @Test func delayedStopFailureDoesNotResurrectExitedGame() {
         let model = AppModel()
         model.launchPhases[42] = "stopping"

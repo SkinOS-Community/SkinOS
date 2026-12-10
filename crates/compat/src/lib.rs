@@ -27,6 +27,8 @@ pub struct GameSettings {
     pub steam_input: bool,
     pub launch_arguments: String,
     pub crossover_path: Option<PathBuf>,
+    #[serde(default)]
+    pub disabled_dlcs: Vec<u32>,
 }
 impl Default for GameSettings {
     fn default() -> Self {
@@ -38,6 +40,7 @@ impl Default for GameSettings {
             steam_input: false,
             launch_arguments: String::new(),
             crossover_path: None,
+            disabled_dlcs: Vec::new(),
         }
     }
 }

@@ -94,6 +94,15 @@ pub struct LaunchEntry {
     pub betakey: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProtocolDlc {
+    pub appid: u32,
+    pub name: String,
+    pub header_image: Option<String>,
+    /// Depots on the parent game (or DLC) associated with this DLC AppID.
+    pub depot_ids: Vec<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProtocolGame {
     pub appid: u32,
@@ -101,6 +110,8 @@ pub struct ProtocolGame {
     pub playtime_forever: i32,
     pub rtime_last_played: u32,
     pub img_icon_url: Option<String>,
+    /// Appinfo `common.header_image` path (`<sha1>/header.jpg` or `header.jpg`).
+    pub header_image: Option<String>,
     /// Steam appinfo `common.type` (lowercased): "game", "application", "tool", … `None` when
     /// the appinfo could not be resolved. Used by the TUI to filter the library by type.
     pub app_type: Option<String>,
@@ -111,6 +122,8 @@ pub struct ProtocolGame {
     pub launch: Vec<LaunchEntry>,
     /// Raw appinfo `ufs` object. Scalar leaves use strings in both PICS encodings.
     pub cloud_config: Option<serde_json::Value>,
+    /// Owned DLCs belonging to this app (attached during PICS resolution).
+    pub dlcs: Vec<ProtocolDlc>,
 }
 
 #[derive(Debug, Clone)]

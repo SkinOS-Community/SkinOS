@@ -152,6 +152,7 @@ final class AppModel: ObservableObject {
             && (filter != .mac || game.supportsMacOS)
             && (filter != .windows || game.supportsWindows || game.installedPlatform == "windows")
             && (filter != .linux || game.supportsLinux)
+            && (filter == .tools ? game.isTool : !game.isTool)
             && (installFilter != .installed || game.isInstalled)
             && (installFilter != .uninstalled || !game.isInstalled)
             && (installFilter != .updates || game.updateAvailable)
@@ -340,6 +341,17 @@ final class AppModel: ObservableObject {
         if let requestID = send("get_game_settings", payload: ["appid": game.id]) {
             gameRequests[requestID] = game.id
         } else { loadingGameSettings.remove(game.id) }
+    }
+
+    func setDLCEnabled(_ dlc: GameDLC, enabled: Bool, for game: SteamGame) {
+        errorMessage = nil
+        if let gIndex = games.firstIndex(where: { $0.id == game.id }),
+           let dIndex = games[gIndex].dlcs.firstIndex(where: { $0.id == dlc.id }) {
+            games[gIndex].dlcs[dIndex].enabled = enabled
+        }
+        if let requestID = send("set_dlc_enabled", payload: ["appid": game.id, "dlc_appid": dlc.id, "enabled": enabled]) {
+            gameRequests[requestID] = game.id
+        }
     }
 
     func saveGameSettings(_ value: GameSettings, for game: SteamGame) {

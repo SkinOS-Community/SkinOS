@@ -56,10 +56,12 @@ pub fn recently_played_games(playtimes: &HashMap<u32, PlaytimeInfo>) -> Vec<Prot
             playtime_forever: playtime.playtime_forever,
             rtime_last_played: playtime.rtime_last_played,
             img_icon_url: None,
+            header_image: None,
             app_type: None,
             installdir: None,
             launch: Vec::new(),
             cloud_config: None,
+            dlcs: Vec::new(),
         })
         .collect();
     games.sort_by(|a, b| {
@@ -84,10 +86,12 @@ pub fn merge_catalog_and_playtimes(
                 playtime_forever: playtime.playtime_forever,
                 rtime_last_played: playtime.rtime_last_played,
                 img_icon_url: app.img_icon_url,
+                header_image: app.header_image,
                 app_type: app.app_type,
                 installdir: app.installdir,
                 launch: app.launch,
                 cloud_config: app.cloud_config,
+                dlcs: app.dlcs,
             }
         })
         .collect();
@@ -113,18 +117,13 @@ mod tests {
                 name: "Played".to_owned(),
                 img_icon_url: Some("icon".to_owned()),
                 app_type: Some("game".to_owned()),
-                installdir: None,
-                launch: Vec::new(),
-                cloud_config: None,
+                ..Default::default()
             },
             AppCatalogInfo {
                 appid: 10,
                 name: "Never Played".to_owned(),
-                img_icon_url: None,
                 app_type: Some("game".to_owned()),
-                installdir: None,
-                launch: Vec::new(),
-                cloud_config: None,
+                ..Default::default()
             },
         ];
         let playtimes = HashMap::from([(

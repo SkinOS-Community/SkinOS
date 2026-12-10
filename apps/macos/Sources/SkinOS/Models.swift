@@ -7,10 +7,32 @@ struct SteamAccount: Identifiable {
     let avatarURL: URL?
 }
 
+struct GameDLC: Identifiable, Equatable {
+    let id: Int
+    let name: String
+    let headerURL: URL?
+    let depotIDs: [Int]
+    var installed: Bool
+    var enabled: Bool
+    var hasContent: Bool { !depotIDs.isEmpty }
+
+    init?(json: [String: Any]) {
+        guard let id = json["appid"] as? Int, let name = json["name"] as? String else { return nil }
+        self.id = id
+        self.name = name
+        self.headerURL = URL(string: json["header_url"] as? String
+            ?? "https://cdn.akamai.steamstatic.com/steam/apps/\(id)/header.jpg")
+        self.depotIDs = json["depot_ids"] as? [Int] ?? []
+        self.installed = json["installed"] as? Bool ?? false
+        self.enabled = json["enabled"] as? Bool ?? true
+    }
+}
+
 struct SteamGame: Identifiable, Equatable {
     var id: Int { appID }
     let appID: Int
     let name: String
+    let appType: String?
     let playtimeMinutes: Int
     var installedDirectory: String?
     var installedSizeBytes: Int64?
@@ -23,11 +45,13 @@ struct SteamGame: Identifiable, Equatable {
     var installedBuildID: String?
     var availableBuildID: String?
     var installedPlatform: String?
+    var dlcs: [GameDLC]
 
     init?(json: [String: Any]) {
         guard let appID = json["appid"] as? Int, let name = json["name"] as? String else { return nil }
         self.appID = appID
         self.name = name
+        appType = (json["app_type"] as? String)?.lowercased()
         playtimeMinutes = json["playtime_minutes"] as? Int ?? 0
         installedDirectory = json["installed_dir"] as? String
         installedSizeBytes = (json["installed_size_bytes"] as? NSNumber)?.int64Value
@@ -39,11 +63,16 @@ struct SteamGame: Identifiable, Equatable {
         installedBuildID = json["installed_build_id"] as? String
         availableBuildID = json["available_build_id"] as? String
         installedPlatform = json["installed_platform"] as? String
+        dlcs = (json["dlcs"] as? [[String: Any]] ?? []).compactMap(GameDLC.init(json:))
         headerURL = URL(string: json["header_url"] as? String
             ?? "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/\(appID)/header.jpg")
     }
 
     var isInstalled: Bool { !(installedDirectory ?? "").isEmpty }
+    var isTool: Bool { appType == "tool" }
+    var needsDLCApply: Bool {
+        isInstalled && dlcs.contains { $0.hasContent && $0.enabled != $0.installed }
+    }
     var playtime: String {
         guard playtimeMinutes > 0 else { return "Ещё не играли" }
         return String(format: "%.1f ч в игре", Double(playtimeMinutes) / 60)
@@ -204,6 +233,7 @@ struct GameSettings: Equatable {
     var steamInput = false
     var launchArguments = ""
     var crossoverPath = ""
+    var disabledDlcs: [Int] = []
     init() {}
     init(json: [String: Any]) {
         compatibility = json["compatibility"] as? String ?? "auto"
@@ -213,11 +243,13 @@ struct GameSettings: Equatable {
         steamInput = json["steam_input"] as? Bool ?? false
         launchArguments = json["launch_arguments"] as? String ?? ""
         crossoverPath = json["crossover_path"] as? String ?? ""
+        disabledDlcs = json["disabled_dlcs"] as? [Int] ?? []
     }
     var payload: [String: Any] {
         ["compatibility": compatibility, "graphics": graphics, "sync": sync,
          "high_resolution": highResolution, "steam_input": steamInput, "launch_arguments": launchArguments,
-         "crossover_path": crossoverPath.isEmpty ? NSNull() : crossoverPath as Any]
+         "crossover_path": crossoverPath.isEmpty ? NSNull() : crossoverPath as Any,
+         "disabled_dlcs": disabledDlcs]
     }
 }
 
@@ -250,6 +282,7 @@ enum GameFilter: String, CaseIterable, Identifiable {
     case mac = "Для Mac"
     case windows = "Windows"
     case linux = "Linux"
+    case tools = "Tools"
     var id: Self { self }
 }
 

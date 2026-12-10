@@ -172,7 +172,7 @@ struct SidebarView: View {
                         Text(section.rawValue).font(.system(size: 13, weight: .medium)).lineLimit(1)
                         Spacer()
                         if section == .library, !model.games.isEmpty {
-                            Text("\(model.games.count)").font(.system(size: 10, weight: .medium, design: .monospaced))
+                            Text("\(model.games.filter { !$0.isTool }.count)").font(.system(size: 10, weight: .medium, design: .monospaced))
                         } else if section == .notifications, model.unreadNoticeCount > 0 {
                             Text("\(model.unreadNoticeCount)").font(.system(size: 10, weight: .bold))
                         } else if section == .friends, model.unreadTotal > 0 {
@@ -475,6 +475,10 @@ struct GameDetailView: View {
                     DetailValue(title: "СОСТОЯНИЕ", value: game.isInstalled ? "Установлена" : "В вашей библиотеке", symbol: game.isInstalled ? "internaldrive" : "checkmark.seal")
                 }
                 Rectangle().fill(Theme.divider).frame(height: 1)
+                if !game.dlcs.isEmpty {
+                    DLCListView(model: model, game: game, downloadInProgress: downloadInProgress)
+                    Rectangle().fill(Theme.divider).frame(height: 1)
+                }
                 RequirementsView(model: model, game: game)
                 GameUninstallButton(model: model, game: game)
                 if let directory = game.installedDirectory {
@@ -500,6 +504,67 @@ struct GameDetailView: View {
     }
 }
 
+
+struct DLCListView: View {
+    @ObservedObject var model: AppModel
+    let game: SteamGame
+    let downloadInProgress: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("DLC (\(game.dlcs.count))")
+                .font(.system(size: 9, weight: .bold))
+                .tracking(1.1)
+                .foregroundStyle(Theme.muted)
+            if game.needsDLCApply {
+                Button { model.install(game, update: true) } label: {
+                    Label("Apply DLC Changes", systemImage: "arrow.down.circle")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                }
+                .buttonStyle(AccentButtonStyle())
+                .disabled(downloadInProgress || model.launchIsActive(game) || !model.steamConnected || !model.coreReady)
+            }
+            ForEach(game.dlcs) { dlc in
+                HStack(spacing: 10) {
+                    GameArtwork(url: dlc.headerURL)
+                        .frame(width: 68, height: 32)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(dlc.name)
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(2)
+                        Text(dlcStatusLabel(dlc))
+                            .font(.system(size: 9))
+                            .foregroundStyle(dlc.installed && dlc.enabled ? Theme.accent : Theme.muted)
+                    }
+                    Spacer(minLength: 4)
+                    if dlc.hasContent {
+                        Toggle("", isOn: Binding(
+                            get: { dlc.enabled },
+                            set: { model.setDLCEnabled(dlc, enabled: $0, for: game) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .disabled(downloadInProgress || model.launchIsActive(game) || !model.coreReady)
+                    }
+                }
+            }
+        }
+    }
+
+    private func dlcStatusLabel(_ dlc: GameDLC) -> String {
+        if !dlc.hasContent {
+            return game.isInstalled ? "Active with base game" : "Included with base game"
+        }
+        if dlc.installed {
+            return dlc.enabled ? "Installed" : "Pending removal"
+        }
+        return dlc.enabled ? (game.isInstalled ? "Pending install" : "Included on install") : "Disabled"
+    }
+}
 
 struct AccountView: View {
     @ObservedObject var model: AppModel

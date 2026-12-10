@@ -165,17 +165,34 @@ pub async fn serve_with_adapter(adapter: Arc<dyn OperationAdapter>) -> Result<()
                             Err(error) => emit(&events,Event::error(Some(&id),"settings_failed",&error.to_string(),true)),
                         }
                     }
-                    "get_game_settings" | "save_game_settings" => {
+                    "get_game_settings" | "save_game_settings" | "set_dlc_enabled" => {
                         let result: Result<serde_json::Value> = (|| {
                             let appid=request.payload["appid"].as_u64().and_then(|v|u32::try_from(v).ok()).filter(|v|*v>0).context("Invalid AppID")?;
                             if request.command == "save_game_settings" {
                                 let settings=serde_json::from_value(request.payload["settings"].clone())?;
                                 crate::settings::save_game(appid,&settings)?;
+                            } else if request.command == "set_dlc_enabled" {
+                                let dlc_appid = request.payload["dlc_appid"].as_u64().and_then(|v|u32::try_from(v).ok()).filter(|v|*v>0).context("Invalid DLC AppID")?;
+                                let enabled = request.payload["enabled"].as_bool().context("Missing enabled flag")?;
+                                let mut settings = crate::settings::game(appid)?;
+                                if enabled {
+                                    settings.disabled_dlcs.retain(|id| *id != dlc_appid);
+                                } else if !settings.disabled_dlcs.contains(&dlc_appid) {
+                                    settings.disabled_dlcs.push(dlc_appid);
+                                    settings.disabled_dlcs.sort_unstable();
+                                }
+                                crate::settings::save_game(appid, &settings)?;
                             }
                             Ok(json!({"appid":appid,"settings":crate::settings::game(appid)?}))
                         })();
                         match result {
-                            Ok(payload)=>emit(&events,Event::new(Some(&id),"game_settings",payload)),
+                            Ok(payload)=> {
+                                emit(&events,Event::new(Some(&id),"game_settings",payload));
+                                if matches!(request.command.as_str(), "save_game_settings" | "set_dlc_enabled") && let Some(account)=&current {
+                                    crate::operations::annotate_installed(&mut games);
+                                    emit(&events,Event::new(Some(&id),"library",json!({"steamid":account.steamid,"games":games,"cached":false})));
+                                }
+                            }
                             Err(error)=>emit(&events,Event::error(Some(&id),"settings_failed",&error.to_string(),true)),
                         }
                     }
@@ -490,6 +507,7 @@ fn apply_operation_state(games: &mut [Game], steamid: &str, event: &mut Event) -
                 game.installed_dir = row.installed_dir;
                 game.installed_build_id = row.installed_build_id;
                 game.installed_platform = row.installed_platform;
+                game.dlcs = row.dlcs;
                 if let Some(build) = row.available_build_id
                     && game.available_build_id.as_ref().is_none_or(|old| {
                         old.parse::<u64>().unwrap_or(0) <= build.parse::<u64>().unwrap_or(0)
