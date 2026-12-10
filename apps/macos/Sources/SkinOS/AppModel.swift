@@ -79,6 +79,7 @@ final class AppModel: ObservableObject {
     var downloadQueueRequests: Set<String> = []
     var downloadLimitRequests: Set<String> = []
     @Published var launchStates: [Int: String] = [:]
+    @Published var activeCloudConflict: CloudConflict?
     @Published var qrURL: String?
     @Published var guardRequired = false
     @Published var guardMessage = "Введите код Steam Guard"
@@ -365,13 +366,31 @@ final class AppModel: ObservableObject {
     }
 
     func launchButtonTitle(_ game: SteamGame) -> String {
+        if launchPhases[game.id] == "syncing" { return "Syncing Cloud…" }
+        if launchPhases[game.id] == "cloud_conflict" { return "Cloud Conflict…" }
         if launchPhases[game.id] == "running" { return "Игра запущена" }
         if launchPhases[game.id] == "finishing" { return "Завершаем…" }
         return launchIsActive(game) ? "Запуск…" : "Играть"
     }
 
     func launchIsActive(_ game: SteamGame) -> Bool {
-        ["authenticating", "authenticated", "starting", "running", "stopping", "finishing"].contains(launchPhases[game.id] ?? "")
+        ["authenticating", "authenticated", "syncing", "cloud_conflict", "starting", "running", "stopping", "finishing"]
+            .contains(launchPhases[game.id] ?? "")
+    }
+
+    func resolveCloudConflict(_ choice: String) {
+        guard let conflict = activeCloudConflict else { return }
+        if let id = send("resolve_cloud_conflict", payload: ["appid": conflict.appID, "choice": choice]) {
+            gameRequests[id] = conflict.appID
+        }
+        activeCloudConflict = nil
+        if choice == "cancel" {
+            launchPhases[conflict.appID] = "exited"
+            launchStates[conflict.appID] = "Launch cancelled"
+        } else {
+            launchPhases[conflict.appID] = "syncing"
+            launchStates[conflict.appID] = "Resolving Steam Cloud saves…"
+        }
     }
 
     func stopGame(_ game: SteamGame) {
@@ -613,9 +632,17 @@ final class AppModel: ObservableObject {
                 games[index].installedPlatform = payload["platform"] as? String ?? download.platform?.rawValue ?? games[index].installedPlatform
                 games[index].updateAvailable = false
             }
+        case "cloud_conflict":
+            guard let conflict = CloudConflict(json: payload) else { return }
+            activeCloudConflict = conflict
+            launchPhases[conflict.appID] = "cloud_conflict"
+            launchStates[conflict.appID] = "Choose which Steam Cloud save to keep"
         case "launch_status":
             guard let appID = payload["appid"] as? Int else { return }
             let state = payload["state"] as? String ?? "unknown"
+            if activeCloudConflict?.appID == appID && state != "cloud_conflict" {
+                activeCloudConflict = nil
+            }
             if state == "exited", let requestID, requestCommands[requestID] == "launch_game",
                gameRequests[requestID] == appID {
                 launchPhases[appID] = "finishing"
@@ -623,15 +650,29 @@ final class AppModel: ObservableObject {
                 break
             }
             launchPhases[appID] = state
-            let labels = ["authenticating": "Подключаем аккаунт…", "authenticated": "Аккаунт подключён", "starting": "Запускаем игру…", "running": "Игра запущена", "stopping": "Завершаем игру…", "exited": "Игра закрыта", "failed": "Не удалось запустить игру"]
+            let labels = [
+                "authenticating": "Подключаем аккаунт…",
+                "authenticated": "Аккаунт подключён",
+                "syncing": "Syncing Steam Cloud saves…",
+                "cloud_conflict": "Steam Cloud save conflict",
+                "starting": "Запускаем игру…",
+                "running": "Игра запущена",
+                "stopping": "Завершаем игру…",
+                "exited": "Игра закрыта",
+                "failed": "Не удалось запустить игру",
+            ]
             launchStates[appID] = payload["message"] as? String ?? labels[state] ?? state
             if state == "failed" { notifyLaunchFailure(appID) }
         case "operation_complete":
             if let requestID, let appID = gameRequests[requestID] {
-                if ["install_game", "update_game"].contains(requestCommands[requestID] ?? "") { pendingEnqueueGames.remove(appID) }
-                if requestCommands[requestID] == "launch_game", launchPhases[appID] != "failed" {
-                    launchPhases[appID] = "exited"
-                    launchStates[appID] = "Игра закрыта"
+                let command = requestCommands[requestID] ?? ""
+                if ["install_game", "update_game"].contains(command) { pendingEnqueueGames.remove(appID) }
+                if command == "launch_game" {
+                    if activeCloudConflict?.appID == appID { activeCloudConflict = nil }
+                    if launchPhases[appID] != "failed" {
+                        launchPhases[appID] = "exited"
+                        launchStates[appID] = "Игра закрыта"
+                    }
                 }
                 gameRequests.removeValue(forKey: requestID)
                 requestCommands.removeValue(forKey: requestID)
@@ -669,6 +710,7 @@ final class AppModel: ObservableObject {
                     }
                 }
                 if command == "launch_game" {
+                    if activeCloudConflict?.appID == appID { activeCloudConflict = nil }
                     launchStates[appID] = errorMessage ?? "Не удалось запустить игру"
                     launchPhases[appID] = "failed"
                     notifyLaunchFailure(appID)

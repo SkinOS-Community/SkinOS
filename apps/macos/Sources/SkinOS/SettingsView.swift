@@ -47,6 +47,15 @@ struct SettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                SettingsCard(title: "Steam Cloud", symbol: "icloud") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Enable Steam Cloud synchronization", isOn: $draft.steamCloud)
+                            .font(.system(size: 12, weight: .medium)).toggleStyle(.switch).controlSize(.small)
+                        Text("Automatically synchronize supported game saves with Steam Cloud before launch and after exit.")
+                            .font(.system(size: 11)).foregroundStyle(Theme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 SettingsCard(title: "Windows-игры", symbol: "desktopcomputer") {
                     VStack(alignment: .leading, spacing: 18) {
                         HStack(alignment: .top) {
@@ -163,6 +172,10 @@ struct GameSettingsView: View {
                                 Text("Дополнительные аргументы для этой игры. Пути с пробелами заключайте в кавычки.")
                                     .font(.system(size: 10)).foregroundStyle(Theme.muted)
                             }
+                            Toggle("Keep game saves in Steam Cloud", isOn: $draft.steamCloud)
+                                .font(.system(size: 12)).toggleStyle(.switch).controlSize(.small)
+                            Text("Synchronizes supported saves with Steam Cloud unless disabled here or in SkinOS Settings.")
+                                .font(.system(size: 10)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     if windowsSelected {
@@ -272,5 +285,65 @@ struct SettingsCard<Content: View>: View {
             content()
         }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 13))
+    }
+}
+
+struct CloudConflictSheet: View {
+    @ObservedObject var model: AppModel
+    let conflict: CloudConflict
+
+    private var gameName: String {
+        model.games.first(where: { $0.id == conflict.appID })?.name ?? "App \(conflict.appID)"
+    }
+
+    private func formattedDate(_ timestamp: TimeInterval) -> String {
+        guard timestamp > 0 else { return "Unknown time" }
+        return Date(timeIntervalSince1970: timestamp).formatted(date: .abbreviated, time: .shortened)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "exclamationmark.icloud.fill")
+                    .font(.system(size: 24)).foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("STEAM CLOUD CONFLICT").font(.system(size: 9, weight: .semibold)).tracking(1.4).foregroundStyle(Theme.muted)
+                    Text(gameName).font(.system(size: 20, weight: .bold, design: .rounded)).lineLimit(2)
+                }
+            }
+            Text("Your local save files differ from the files stored in Steam Cloud. Choose which version to keep.")
+                .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 12) {
+                HStack {
+                    Label("Steam Cloud Saves", systemImage: "icloud")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Text(formattedDate(conflict.serverTimestamp))
+                        .font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.muted)
+                }.padding(14).background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
+                HStack {
+                    Label("Local Saves", systemImage: "internaldrive")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Text(formattedDate(conflict.localTimestamp))
+                        .font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.muted)
+                }.padding(14).background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 12) {
+                Button("Cancel") { model.resolveCloudConflict("cancel") }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Upload Local Saves") { model.resolveCloudConflict("local") }
+                    .buttonStyle(.bordered)
+                Button("Download Cloud Saves") { model.resolveCloudConflict("cloud") }
+                    .buttonStyle(AccentButtonStyle())
+            }
+        }
+        .padding(25)
+        .frame(width: 500, height: 320)
+        .background(Theme.background)
+        .interactiveDismissDisabled()
     }
 }

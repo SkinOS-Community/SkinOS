@@ -7,11 +7,13 @@ use std::os::unix::{ffi::OsStrExt, process::CommandExt};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{
-    Arc,
+    Arc, Condvar, Mutex,
     atomic::{AtomicBool, AtomicU32, Ordering},
 };
 use std::time::{Duration, Instant};
 
+#[path = "worker/cloud_sync.rs"]
+mod cloud_sync;
 #[path = "worker/game_input_session.rs"]
 mod game_input_session;
 #[path = "worker/launch_selection.rs"]
@@ -438,7 +440,7 @@ fn run(runtime: &Path, state: &Path, canary: &Path, phase: &str) -> Result<(), S
             std::mem::transmute(method(engine, 24));
         let storage = get_storage(engine, user, pipe);
         if !storage.is_null() {
-            let slots:Vec<_>=[24,25].into_iter().map(|index|json!({"index":index,"offset":format!("0x{:x}",(method(storage,index) as usize).wrapping_sub(image.base as usize))})).collect();
+            let slots:Vec<_>=cloud_sync::STORAGE_LAYOUT_SLOTS.into_iter().map(|index|json!({"index":index,"offset":format!("0x{:x}",(method(storage,index) as usize).wrapping_sub(image.base as usize))})).collect();
             event("storage_layout", true, json!({"slots":slots}));
         }
         let mut isolated_user_paths = 0;
@@ -702,13 +704,25 @@ fn live_session(
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             match parse_control(&line, appid) {
-                Some(ControlCommand::Stop) => controls.stop.store(true, Ordering::SeqCst),
+                Some(ControlCommand::Stop) => {
+                    controls.stop.store(true, Ordering::SeqCst);
+                    controls.conflict_cv.notify_all();
+                }
+                Some(ControlCommand::ResolveCloudConflict(choice)) => {
+                    cloud_sync::signal_conflict_choice(
+                        &controls.conflict,
+                        &controls.conflict_cv,
+                        choice,
+                    );
+                }
                 Some(ControlCommand::Presence(value)) => {
                     controls.persona.store(value, Ordering::SeqCst)
                 }
                 None => {}
             }
         }
+        controls.stdin_closed.store(true, Ordering::SeqCst);
+        controls.conflict_cv.notify_all();
     });
     live_status(appid, "authenticating", None, None);
     unsafe {
@@ -802,6 +816,9 @@ fn live_session(
 struct RuntimeControls {
     stop: AtomicBool,
     persona: AtomicU32,
+    stdin_closed: AtomicBool,
+    conflict: Mutex<Option<cloud_sync::ConflictChoice>>,
+    conflict_cv: Condvar,
 }
 
 struct LiveRuntime<'a> {
@@ -856,21 +873,9 @@ fn launch_game(
     )
     .map_err(|e| e.to_string())?;
     unsafe {
-        let get_storage: unsafe extern "C" fn(*mut c_void, i32, i32) -> *mut c_void =
-            std::mem::transmute(method(runtime.engine, 24));
-        let storage = get_storage(runtime.engine, runtime.user, pipe);
-        if storage.is_null() {
-            return Err("Remote storage interface unavailable".into());
-        }
-        let set_cloud: unsafe extern "C" fn(*mut c_void, u32, bool) =
-            std::mem::transmute(method(storage, 25));
-        let cloud_enabled: unsafe extern "C" fn(*mut c_void, u32) -> bool =
-            std::mem::transmute(method(storage, 24));
-        set_cloud(storage, appid, false);
-        if cloud_enabled(storage, appid) {
-            return Err("Could not disable experimental Cloud sync in private runtime".into());
-        }
-        event("experimental_cloud_disabled", true, json!({"appid":appid}));
+        let steam_cloud = request["steam_cloud"].as_bool().unwrap_or(true);
+        let cloud_active =
+            cloud_sync::configure_cloud_for_launch(runtime, pipe, appid, steam_cloud)?;
         let subscribed: unsafe extern "C" fn(*mut c_void, u32) -> bool =
             std::mem::transmute(method(client_user, 181));
         // Current Mac wrapper dereferences x1 (0x8976ac): CGameID is by
@@ -971,15 +976,24 @@ fn launch_game(
             true,
             json!({"appid":appid,"launch_option":selected,"install_state":state,"subscribed":true}),
         );
+        let callbacks = cloud_sync::CallbackPump {
+            pipe,
+            get_callback,
+            free_callback,
+        };
+        if cloud_sync::prepare_before_launch(runtime, callbacks, appid, steamid, cloud_active)?
+            == cloud_sync::PreLaunchOutcome::Cancelled
+        {
+            return Ok(());
+        }
         if !request["compatibility"].is_null() {
             return launch_compatibility(
                 request,
                 runtime,
                 client_user,
-                pipe,
                 steamid,
-                get_callback,
-                free_callback,
+                cloud_active,
+                callbacks,
             );
         }
         verify_sdk(request, runtime, appid, steamid)?;
@@ -1125,6 +1139,7 @@ fn launch_game(
                 }
             }
             if seen_running && !active {
+                cloud_sync::sync_after_exit(runtime, callbacks, appid, steamid, cloud_active)?;
                 live_status(appid, "exited", Some(steamid), None);
                 return Ok(());
             }
@@ -1146,12 +1161,14 @@ fn launch_compatibility(
     request: &serde_json::Value,
     runtime: &LiveRuntime<'_>,
     client_user: *mut c_void,
-    pipe: i32,
     steamid: u64,
-    get_callback: unsafe extern "C" fn(i32, *mut Callback) -> bool,
-    free_callback: unsafe extern "C" fn(i32),
+    cloud_active: bool,
+    callbacks: cloud_sync::CallbackPump,
 ) -> Result<(), String> {
     use std::process::{Command, Stdio};
+    let pipe = callbacks.pipe;
+    let get_callback = callbacks.get_callback;
+    let free_callback = callbacks.free_callback;
     let mut plan: skinos_compat::LaunchPlan =
         serde_json::from_value(request["compatibility"].clone()).map_err(|e| e.to_string())?;
     let appid = request["appid"].as_u64().ok_or("Missing AppID")? as u32;
@@ -2122,6 +2139,7 @@ fn launch_compatibility(
                     }
                     event("steam_input_fixture_reconnect", true, sequence.finish()?);
                 }
+                cloud_sync::sync_after_exit(runtime, callbacks, appid, steamid, cloud_active)?;
                 live_status(appid, "exited", Some(steamid), None);
                 return Ok(());
             }
@@ -2396,6 +2414,7 @@ fn valid_compat_proof(proof: &serde_json::Value, steamid: u64) -> bool {
 enum ControlCommand {
     Stop,
     Presence(u32),
+    ResolveCloudConflict(cloud_sync::ConflictChoice),
 }
 fn parse_control(line: &str, appid: u32) -> Option<ControlCommand> {
     if line.len() > 4096 {
@@ -2412,6 +2431,10 @@ fn parse_control(line: &str, appid: u32) -> Option<ControlCommand> {
             .and_then(|n| u32::try_from(n).ok())
             .filter(|n| valid_persona(*n))
             .map(ControlCommand::Presence),
+        "resolve_cloud_conflict" => value["choice"]
+            .as_str()
+            .and_then(cloud_sync::ConflictChoice::parse)
+            .map(ControlCommand::ResolveCloudConflict),
         _ => None,
     }
 }
@@ -3597,6 +3620,33 @@ mod controls_and_process_tests {
         assert_eq!(
             parse_control(r#"{"command":"set_presence","appid":42,"state":7}"#, 42),
             Some(ControlCommand::Presence(7))
+        );
+        assert_eq!(
+            parse_control(
+                r#"{"command":"resolve_cloud_conflict","appid":42,"choice":"cloud"}"#,
+                42
+            ),
+            Some(ControlCommand::ResolveCloudConflict(
+                cloud_sync::ConflictChoice::Cloud
+            ))
+        );
+        assert_eq!(
+            parse_control(
+                r#"{"command":"resolve_cloud_conflict","appid":42,"choice":"local"}"#,
+                42
+            ),
+            Some(ControlCommand::ResolveCloudConflict(
+                cloud_sync::ConflictChoice::Local
+            ))
+        );
+        assert_eq!(
+            parse_control(
+                r#"{"command":"resolve_cloud_conflict","appid":42,"choice":"cancel"}"#,
+                42
+            ),
+            Some(ControlCommand::ResolveCloudConflict(
+                cloud_sync::ConflictChoice::Cancel
+            ))
         );
         for input in [
             r#"{"command":"stop","appid":43}"#,

@@ -344,8 +344,8 @@ pub async fn serve_with_adapter(adapter: Arc<dyn OperationAdapter>) -> Result<()
                             if let Err(error)=queue.request(request){emit(&events,Event::error(Some(&id),"download_queue_failed",&error.to_string(),true));}
                         }else{emit(&events,Event::error(Some(&id),"not_authenticated","Войдите в аккаунт перед управлением загрузками",true));}
                     }
-                    "check_updates" | "launch_game" | "diagnose_input" | "stop_game" | "get_uninstall_plan" | "uninstall_game" => {
-                        if (connected || request.command=="stop_game") && let (Some(account),Some(conn))=(&current,&connection) {
+                    "check_updates" | "launch_game" | "diagnose_input" | "stop_game" | "resolve_cloud_conflict" | "get_uninstall_plan" | "uninstall_game" => {
+                        if (connected || matches!(request.command.as_str(), "stop_game" | "resolve_cloud_conflict")) && let (Some(account),Some(conn))=(&current,&connection) {
                             let context=OperationContext{steamid:account.steamid.clone(),games:games.clone(),connection:conn.clone(),persona_state,downloads:downloads.as_ref().map(|queue|queue.handle())};
                             let (operation_events, operation_rx)=mpsc::unbounded_channel();
                             let future=adapter.run(request,context,operation_events);

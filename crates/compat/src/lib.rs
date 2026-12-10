@@ -17,6 +17,10 @@ use std::process::Command;
 
 type Result<T> = std::result::Result<T, String>;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameSettings {
@@ -25,6 +29,8 @@ pub struct GameSettings {
     pub sync: String,
     pub high_resolution: bool,
     pub steam_input: bool,
+    #[serde(default = "default_true")]
+    pub steam_cloud: bool,
     pub launch_arguments: String,
     pub crossover_path: Option<PathBuf>,
 }
@@ -36,6 +42,7 @@ impl Default for GameSettings {
             sync: "auto".into(),
             high_resolution: false,
             steam_input: false,
+            steam_cloud: true,
             launch_arguments: String::new(),
             crossover_path: None,
         }
@@ -803,6 +810,7 @@ mod tests {
     fn steam_input_setting_preserves_old_settings_and_rejects_wrong_types() {
         let old: GameSettings = serde_json::from_str(r#"{"graphics":"dxvk"}"#).unwrap();
         assert!(!old.steam_input);
+        assert!(old.steam_cloud);
         let mut enabled = old;
         enabled.steam_input = true;
         let restored: GameSettings =
