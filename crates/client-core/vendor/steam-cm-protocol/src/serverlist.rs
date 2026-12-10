@@ -39,6 +39,8 @@ impl ServerListCache {
         Self {
             client: reqwest::Client::builder()
                 .user_agent("steam-cm-protocol/0.1")
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .timeout(std::time::Duration::from_secs(10))
                 .build()
                 .expect("reqwest client builder is valid"),
             cache: Arc::new(Mutex::new(Vec::new())),
@@ -46,12 +48,22 @@ impl ServerListCache {
     }
 
     pub async fn list(&self, force_refresh: bool) -> Result<Vec<CmServer>> {
-        let mut cache = self.cache.lock().await;
-        if force_refresh || cache.is_empty() {
-            *cache = fetch_cm_list(&self.client).await?;
+        if !force_refresh {
+            let cache = self.cache.lock().await;
+            if !cache.is_empty() {
+                return Ok(cache.clone());
+            }
         }
+        let fresh = fetch_cm_list(&self.client).await?;
+        let mut cache = self.cache.lock().await;
+        *cache = fresh.clone();
+        Ok(fresh)
+    }
 
-        Ok(cache.clone())
+    /// Best-effort startup pre-warming; ignores transient errors so actual
+    /// connect attempts still surface diagnostics if network stays down.
+    pub async fn warm(&self) {
+        let _ = self.list(false).await;
     }
 }
 

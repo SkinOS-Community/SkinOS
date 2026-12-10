@@ -1,3 +1,4 @@
+use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
@@ -6,6 +7,8 @@ use crate::{
     error::{Error, Result},
     serverlist::CmServer,
 };
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub type SteamWebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -23,7 +26,9 @@ impl WebSocketEndpoint {
 }
 
 pub async fn connect(url: &str) -> Result<SteamWebSocket> {
-    let (socket, response) = connect_async(url).await?;
+    let (socket, response) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(url))
+        .await
+        .map_err(|_| Error::Transport(format!("Steam CM connect timed out: {url}")))??;
 
     if response.status() != StatusCode::SWITCHING_PROTOCOLS {
         return Err(Error::Transport(format!(

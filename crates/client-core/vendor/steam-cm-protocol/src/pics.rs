@@ -3,8 +3,10 @@ use std::{
     time::Duration,
 };
 
+use futures_util::stream::{self, StreamExt};
+
 use crate::{
-    connection::{Connection, ConnectionState},
+    connection::{ConnectionRpc, ConnectionState},
     emsg::EMsg,
     error::{Error, Result},
     friends::LaunchEntry,
@@ -18,9 +20,10 @@ use crate::{
 
 const ACCESS_TOKEN_BATCH_SIZE: usize = 250;
 const PRODUCT_INFO_BATCH_SIZE: usize = 100;
+const PICS_CONCURRENCY: usize = 4;
 const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppCatalogInfo {
     pub appid: u32,
     pub name: String,
@@ -48,7 +51,7 @@ fn is_library_entry(app: &AppCatalogInfo) -> bool {
 }
 
 pub async fn load_owned_app_catalog(
-    connection: &Connection,
+    connection: &ConnectionRpc,
     state: &ConnectionState,
     package_ids: Vec<u32>,
 ) -> Result<Vec<AppCatalogInfo>> {
@@ -91,14 +94,20 @@ pub async fn load_owned_app_catalog(
 }
 
 async fn access_tokens_for_packages(
-    connection: &Connection,
+    connection: &ConnectionRpc,
     state: &ConnectionState,
     package_ids: &[u32],
 ) -> Result<HashMap<u32, u64>> {
     let mut tokens = HashMap::new();
 
-    for chunk in package_ids.chunks(ACCESS_TOKEN_BATCH_SIZE) {
-        let response = request_access_tokens(connection, state, vec![], chunk.to_vec()).await?;
+    let futs: Vec<_> = package_ids
+        .chunks(ACCESS_TOKEN_BATCH_SIZE)
+        .map(|chunk| request_access_tokens(connection, state, vec![], chunk.to_vec()))
+        .collect();
+    let mut batches = stream::iter(futs).buffer_unordered(PICS_CONCURRENCY);
+
+    while let Some(response) = batches.next().await {
+        let response = response?;
         for token in response.package_access_tokens {
             if let (Some(packageid), Some(access_token)) = (token.packageid, token.access_token) {
                 tokens.insert(packageid, access_token);
@@ -116,14 +125,20 @@ async fn access_tokens_for_packages(
 }
 
 async fn access_tokens_for_apps(
-    connection: &Connection,
+    connection: &ConnectionRpc,
     state: &ConnectionState,
     appids: &[u32],
 ) -> Result<HashMap<u32, u64>> {
     let mut tokens = HashMap::new();
 
-    for chunk in appids.chunks(ACCESS_TOKEN_BATCH_SIZE) {
-        let response = request_access_tokens(connection, state, chunk.to_vec(), vec![]).await?;
+    let futs: Vec<_> = appids
+        .chunks(ACCESS_TOKEN_BATCH_SIZE)
+        .map(|chunk| request_access_tokens(connection, state, chunk.to_vec(), vec![]))
+        .collect();
+    let mut batches = stream::iter(futs).buffer_unordered(PICS_CONCURRENCY);
+
+    while let Some(response) = batches.next().await {
+        let response = response?;
         for token in response.app_access_tokens {
             if let (Some(appid), Some(access_token)) = (token.appid, token.access_token) {
                 tokens.insert(appid, access_token);
@@ -141,7 +156,7 @@ async fn access_tokens_for_apps(
 }
 
 async fn request_access_tokens(
-    connection: &Connection,
+    connection: &ConnectionRpc,
     state: &ConnectionState,
     appids: Vec<u32>,
     packageids: Vec<u32>,
@@ -161,7 +176,7 @@ async fn request_access_tokens(
 }
 
 async fn resolve_package_appids(
-    connection: &Connection,
+    connection: &ConnectionRpc,
     state: &ConnectionState,
     package_ids: &[u32],
     package_tokens: &HashMap<u32, u64>,
@@ -169,33 +184,39 @@ async fn resolve_package_appids(
     let mut appids = HashSet::new();
     let mut empty_parse_logs = 0usize;
 
-    for chunk in package_ids.chunks(PRODUCT_INFO_BATCH_SIZE) {
-        let packages = chunk
-            .iter()
-            .map(
-                |package_id| c_msg_client_pics_product_info_request::PackageInfo {
-                    packageid: Some(*package_id),
-                    access_token: Some(package_tokens.get(package_id).copied().unwrap_or_default()),
+    let futs: Vec<_> = package_ids
+        .chunks(PRODUCT_INFO_BATCH_SIZE)
+        .map(|chunk| {
+            let packages = chunk
+                .iter()
+                .map(
+                    |package_id| c_msg_client_pics_product_info_request::PackageInfo {
+                        packageid: Some(*package_id),
+                        access_token: Some(
+                            package_tokens.get(package_id).copied().unwrap_or_default(),
+                        ),
+                    },
+                )
+                .collect();
+            request_product_info_stream(
+                connection,
+                state,
+                CMsgClientPicsProductInfoRequest {
+                    packages,
+                    apps: vec![],
+                    meta_data_only: Some(false),
+                    num_prev_failed: Some(0),
+                    obsolete_supports_package_tokens: Some(1),
+                    sequence_number: Some(1),
+                    single_response: Some(false),
                 },
             )
-            .collect();
+        })
+        .collect();
+    let mut batches = stream::iter(futs).buffer_unordered(PICS_CONCURRENCY);
 
-        let responses = request_product_info_stream(
-            connection,
-            state,
-            CMsgClientPicsProductInfoRequest {
-                packages,
-                apps: vec![],
-                meta_data_only: Some(false),
-                num_prev_failed: Some(0),
-                obsolete_supports_package_tokens: Some(1),
-                sequence_number: Some(1),
-                single_response: Some(false),
-            },
-        )
-        .await?;
-
-        for response in responses {
+    while let Some(responses) = batches.next().await {
+        for response in responses? {
             for package in response.packages {
                 let packageid = package.packageid.unwrap_or_default();
                 if let Some(buffer) = package.buffer {
@@ -232,7 +253,7 @@ async fn resolve_package_appids(
 }
 
 async fn resolve_app_infos(
-    connection: &Connection,
+    connection: &ConnectionRpc,
     state: &ConnectionState,
     appids: &[u32],
     app_tokens: &HashMap<u32, u64>,
@@ -258,32 +279,36 @@ async fn resolve_app_infos(
         })
         .collect();
 
-    for chunk in appids.chunks(PRODUCT_INFO_BATCH_SIZE) {
-        let apps = chunk
-            .iter()
-            .map(|appid| c_msg_client_pics_product_info_request::AppInfo {
-                appid: Some(*appid),
-                access_token: Some(app_tokens.get(appid).copied().unwrap_or_default()),
-                only_public_obsolete: Some(false),
-            })
-            .collect();
+    let futs: Vec<_> = appids
+        .chunks(PRODUCT_INFO_BATCH_SIZE)
+        .map(|chunk| {
+            let apps = chunk
+                .iter()
+                .map(|appid| c_msg_client_pics_product_info_request::AppInfo {
+                    appid: Some(*appid),
+                    access_token: Some(app_tokens.get(appid).copied().unwrap_or_default()),
+                    only_public_obsolete: Some(false),
+                })
+                .collect();
+            request_product_info_stream(
+                connection,
+                state,
+                CMsgClientPicsProductInfoRequest {
+                    packages: vec![],
+                    apps,
+                    meta_data_only: Some(false),
+                    num_prev_failed: Some(0),
+                    obsolete_supports_package_tokens: Some(1),
+                    sequence_number: Some(1),
+                    single_response: Some(false),
+                },
+            )
+        })
+        .collect();
+    let mut batches = stream::iter(futs).buffer_unordered(PICS_CONCURRENCY);
 
-        let responses = request_product_info_stream(
-            connection,
-            state,
-            CMsgClientPicsProductInfoRequest {
-                packages: vec![],
-                apps,
-                meta_data_only: Some(false),
-                num_prev_failed: Some(0),
-                obsolete_supports_package_tokens: Some(1),
-                sequence_number: Some(1),
-                single_response: Some(false),
-            },
-        )
-        .await?;
-
-        for response in responses {
+    while let Some(responses) = batches.next().await {
+        for response in responses? {
             for app in response.apps {
                 let Some(appid) = app.appid else { continue };
                 let Some(buffer) = app.buffer else { continue };
@@ -340,7 +365,7 @@ async fn resolve_app_infos(
 }
 
 async fn request_product_info_stream(
-    connection: &Connection,
+    connection: &ConnectionRpc,
     state: &ConnectionState,
     request: CMsgClientPicsProductInfoRequest,
 ) -> Result<Vec<CMsgClientPicsProductInfoResponse>> {

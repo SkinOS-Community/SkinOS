@@ -13,7 +13,7 @@ use crate::{
     achievements,
     auth::{credentials, qr},
     chat,
-    connection::Connection,
+    connection::{Connection, ConnectionRpc},
     emsg::EMsg,
     error::{Error, Result},
     friends::{self, PersonaState},
@@ -108,9 +108,23 @@ pub struct SteamClient {
     background_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
+const CM_CONNECT_CONCURRENCY: usize = 3;
+const CM_HEDGE_DELAY: Duration = Duration::from_millis(250);
+
 impl SteamClient {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_servers(servers: ServerListCache) -> Self {
+        Self {
+            servers,
+            connection: None,
+            auth_commands: None,
+            account_name_hint: None,
+            auth_task: None,
+            background_tasks: Vec::new(),
+        }
     }
 
     pub fn set_account_name_hint(&mut self, account_name: impl Into<String>) {
@@ -128,23 +142,12 @@ impl SteamClient {
         let mut last_error = None;
         for force_refresh in [false, true] {
             let servers = self.servers.list(force_refresh).await?;
-            for server in servers {
-                match Connection::connect(&server.websocket_url()).await {
-                    Ok(connection) => {
-                        connection
-                            .send_message(
-                                EMsg::ClientHello,
-                                &CMsgProtoBufHeader::default(),
-                                &CMsgClientHello {
-                                    protocol_version: Some(PROTOCOL_VERSION),
-                                },
-                            )
-                            .await?;
-                        self.connection = Some(Arc::new(Mutex::new(connection)));
-                        return Ok(());
-                    }
-                    Err(error) => last_error = Some(error),
+            match connect_hedged(&servers).await {
+                Ok(connection) => {
+                    self.connection = Some(Arc::new(Mutex::new(connection)));
+                    return Ok(());
                 }
+                Err(error) => last_error = Some(error),
             }
         }
 
@@ -476,20 +479,89 @@ fn decode_license_list_packages(packet: &crate::message::Packet) -> Option<Vec<u
     Some(package_ids)
 }
 
+async fn connect_hedged(servers: &[crate::serverlist::CmServer]) -> Result<Connection> {
+    let mut iter = servers.iter();
+    let mut in_flight = tokio::task::JoinSet::new();
+    let mut last_error = None;
+
+    if let Some(first) = iter.next() {
+        let url = first.websocket_url();
+        in_flight.spawn(async move { connect_and_hello(&url).await });
+    }
+
+    loop {
+        if in_flight.is_empty() {
+            return Err(last_error
+                .unwrap_or_else(|| Error::Transport("no CM endpoints available".to_owned())));
+        }
+
+        let hedge_ready = in_flight.len() < CM_CONNECT_CONCURRENCY && iter.len() > 0;
+        if hedge_ready {
+            tokio::select! {
+                joined = in_flight.join_next() => {
+                    match joined {
+                        Some(Ok(Ok(connection))) => {
+                            in_flight.abort_all();
+                            return Ok(connection);
+                        }
+                        Some(Ok(Err(error))) => last_error = Some(error),
+                        Some(Err(error)) => last_error = Some(Error::Transport(error.to_string())),
+                        None => {}
+                    }
+                }
+                () = sleep(CM_HEDGE_DELAY) => {}
+            }
+            if in_flight.len() < CM_CONNECT_CONCURRENCY
+                && let Some(next) = iter.next()
+            {
+                let url = next.websocket_url();
+                in_flight.spawn(async move { connect_and_hello(&url).await });
+            }
+        } else {
+            match in_flight.join_next().await {
+                Some(Ok(Ok(connection))) => {
+                    in_flight.abort_all();
+                    return Ok(connection);
+                }
+                Some(Ok(Err(error))) => last_error = Some(error),
+                Some(Err(error)) => last_error = Some(Error::Transport(error.to_string())),
+                None => {}
+            }
+            if let Some(next) = iter.next() {
+                let url = next.websocket_url();
+                in_flight.spawn(async move { connect_and_hello(&url).await });
+            }
+        }
+    }
+}
+
+async fn connect_and_hello(url: &str) -> Result<Connection> {
+    let connection = Connection::connect(url).await?;
+    connection
+        .send_message(
+            EMsg::ClientHello,
+            &CMsgProtoBufHeader::default(),
+            &CMsgClientHello {
+                protocol_version: Some(PROTOCOL_VERSION),
+            },
+        )
+        .await?;
+    Ok(connection)
+}
+
 async fn load_library(
     connection: Arc<Mutex<Connection>>,
     events: UnboundedSender<crate::friends::FriendsEvent>,
 ) -> Result<Vec<friends::ProtocolGame>> {
-    let package_ids = wait_for_package_ids(&connection).await?;
+    let rpc = connection.lock().await.rpc();
+    let state = rpc.state_snapshot().await;
 
-    let playtimes = {
-        let conn = connection.lock().await;
-        let state = conn.state_snapshot().await;
+    let playtimes_fut = async {
         // Bounded so a silently-ignored service method can't freeze the whole pipeline. On
         // timeout/error, load the library without playtime — names and icons still resolve.
-        match timeout(
+        let playtimes = match timeout(
             PLAYTIME_TIMEOUT,
-            library::get_last_played_times(&conn, &state),
+            library::get_last_played_times(&rpc, &state),
         )
         .await
         {
@@ -510,34 +582,35 @@ async fn load_library(
                 );
                 HashMap::new()
             }
-        }
+        };
+        let recently_played = library::recently_played_games(&playtimes);
+        let _ = events.send(friends::FriendsEvent::RecentlyPlayedGames(
+            recently_played.clone(),
+        ));
+        (playtimes, recently_played.len())
     };
-    let recently_played = library::recently_played_games(&playtimes);
-    let _ = events.send(friends::FriendsEvent::RecentlyPlayedGames(
-        recently_played.clone(),
-    ));
 
-    let catalog = {
-        let conn = connection.lock().await;
-        let state = conn.state_snapshot().await;
-        pics::load_owned_app_catalog(&conn, &state, package_ids).await?
+    let catalog_fut = async {
+        let package_ids = wait_for_package_ids(&rpc).await?;
+        let catalog_state = rpc.state_snapshot().await;
+        pics::load_owned_app_catalog(&rpc, &catalog_state, package_ids).await
     };
+
+    let ((playtimes, recently_played_len), catalog_res) = tokio::join!(playtimes_fut, catalog_fut);
+    let catalog = catalog_res?;
 
     let games = library::merge_catalog_and_playtimes(catalog, &playtimes);
     tracing::info!(
         games = games.len(),
-        recently_played = recently_played.len(),
+        recently_played = recently_played_len,
         "CM library pipeline completed"
     );
 
     Ok(games)
 }
 
-async fn wait_for_package_ids(connection: &Arc<Mutex<Connection>>) -> Result<Vec<u32>> {
-    let notify = {
-        let conn = connection.lock().await;
-        conn.license_notify()
-    };
+async fn wait_for_package_ids(rpc: &ConnectionRpc) -> Result<Vec<u32>> {
+    let notify = rpc.license_notify();
 
     let wait = async {
         loop {
@@ -548,15 +621,12 @@ async fn wait_for_package_ids(connection: &Arc<Mutex<Connection>>) -> Result<Vec
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            {
-                let conn = connection.lock().await;
-                let state = conn.state_snapshot().await;
-                if let Some(reason) = state.close_reason {
-                    return Err(Error::Transport(reason));
-                }
-                if state.license_list_received {
-                    return Ok(state.package_ids);
-                }
+            let state = rpc.state_snapshot().await;
+            if let Some(reason) = state.close_reason {
+                return Err(Error::Transport(reason));
+            }
+            if state.license_list_received {
+                return Ok(state.package_ids);
             }
 
             notified.await;

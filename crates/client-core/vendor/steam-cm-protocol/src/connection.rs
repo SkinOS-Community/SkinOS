@@ -39,18 +39,33 @@ pub struct ConnectionState {
     pub package_ids: Vec<u32>,
 }
 
-#[derive(Debug)]
-pub struct Connection {
+/// Lock-free cloneable RPC handle for an active Steam CM connection. Allows concurrent
+/// requests and streams without holding an outer `Mutex<Connection>`.
+#[derive(Debug, Clone)]
+pub struct ConnectionRpc {
     sender: Arc<Mutex<WriteHalf>>,
     pending_jobs: PendingJobs,
     pending_streams: PendingStreams,
-    incoming: IncomingEvents,
-    auth_events: Vec<Packet>,
-    next_job_id: AtomicU64,
+    next_job_id: Arc<AtomicU64>,
     state: Arc<RwLock<ConnectionState>>,
     license_notify: Arc<Notify>,
+}
+
+#[derive(Debug)]
+pub struct Connection {
+    rpc: ConnectionRpc,
+    incoming: IncomingEvents,
+    auth_events: Vec<Packet>,
     read_task: JoinHandle<()>,
     heartbeat_task: Option<JoinHandle<()>>,
+}
+
+impl std::ops::Deref for Connection {
+    type Target = ConnectionRpc;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rpc
+    }
 }
 
 impl Connection {
@@ -172,20 +187,30 @@ impl Connection {
             .await;
         });
 
-        Ok(Self {
+        let rpc = ConnectionRpc {
             sender,
             pending_jobs,
             pending_streams,
-            incoming: incoming_rx,
-            auth_events: vec![],
-            next_job_id: AtomicU64::new(1),
+            next_job_id: Arc::new(AtomicU64::new(1)),
             state,
             license_notify,
+        };
+
+        Ok(Self {
+            rpc,
+            incoming: incoming_rx,
+            auth_events: vec![],
             read_task,
             heartbeat_task: None,
         })
     }
 
+    pub fn rpc(&self) -> ConnectionRpc {
+        self.rpc.clone()
+    }
+}
+
+impl ConnectionRpc {
     pub async fn send_message<M>(
         &self,
         emsg: EMsg,
@@ -275,6 +300,48 @@ impl Connection {
         self.pending_streams.lock().await.remove(&job_id);
     }
 
+    pub async fn state_snapshot(&self) -> ConnectionState {
+        self.state.read().await.clone()
+    }
+
+    pub fn license_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.license_notify)
+    }
+
+    pub async fn is_closed(&self) -> bool {
+        self.state.read().await.close_reason.is_some()
+    }
+
+    async fn send_frame(&self, payload: bytes::Bytes) -> Result<()> {
+        if let Some(reason) = self.state.read().await.close_reason.clone() {
+            return Err(Error::Transport(reason));
+        }
+
+        let mut sender = self.sender.lock().await;
+        if let Err(error) = sender.send(WebSocketMessage::Binary(payload)).await {
+            let message = error.to_string();
+            {
+                let mut state = self.state.write().await;
+                state.close_reason = Some(message.clone());
+            }
+            return Err(Error::Transport(message));
+        }
+        Ok(())
+    }
+
+    fn closed_error(&self) -> Error {
+        match self.state.try_read() {
+            Ok(state) => state
+                .close_reason
+                .clone()
+                .map(Error::Transport)
+                .unwrap_or(Error::Closed),
+            Err(_) => Error::Closed,
+        }
+    }
+}
+
+impl Connection {
     /// Preserve account pushes arriving before ClientLogOnResponse for the session reader.
     pub fn defer_auth_event(&mut self, packet: Packet) -> Result<()> {
         if self.auth_events.len() >= 4096 {
@@ -298,7 +365,7 @@ impl Connection {
         heartbeat_seconds: i32,
     ) -> Result<()> {
         {
-            let mut state = self.state.write().await;
+            let mut state = self.rpc.state.write().await;
             state.steamid = Some(steamid);
             state.client_session_id = Some(client_session_id);
             state.heartbeat_seconds = Some(heartbeat_seconds);
@@ -315,49 +382,26 @@ impl Connection {
         std::mem::replace(&mut self.incoming, dead_rx)
     }
 
-    pub async fn state_snapshot(&self) -> ConnectionState {
-        self.state.read().await.clone()
-    }
-
     pub async fn set_package_ids(&self, package_ids: Vec<u32>) {
         {
-            let mut state = self.state.write().await;
+            let mut state = self.rpc.state.write().await;
             state.license_list_received = true;
             state.package_ids = package_ids;
         }
-        self.license_notify.notify_waiters();
-    }
-
-    pub fn license_notify(&self) -> Arc<Notify> {
-        Arc::clone(&self.license_notify)
-    }
-
-    pub async fn is_closed(&self) -> bool {
-        self.state.read().await.close_reason.is_some()
+        self.rpc.license_notify.notify_waiters();
     }
 
     /// Scoped diagnostic: perform a real WebSocket close on this connection.
     /// No global network, TLS configuration, other processes or sessions change.
     #[cfg(debug_assertions)]
     pub async fn debug_close_transport(&self) -> Result<()> {
-        self.sender.lock().await.close().await.map_err(Error::from)
-    }
-
-    async fn send_frame(&self, payload: bytes::Bytes) -> Result<()> {
-        if let Some(reason) = self.state.read().await.close_reason.clone() {
-            return Err(Error::Transport(reason));
-        }
-
-        let mut sender = self.sender.lock().await;
-        if let Err(error) = sender.send(WebSocketMessage::Binary(payload)).await {
-            let message = error.to_string();
-            {
-                let mut state = self.state.write().await;
-                state.close_reason = Some(message.clone());
-            }
-            return Err(Error::Transport(message));
-        }
-        Ok(())
+        self.rpc
+            .sender
+            .lock()
+            .await
+            .close()
+            .await
+            .map_err(Error::from)
     }
 
     async fn start_heartbeat(&mut self, interval: Duration) -> Result<()> {
@@ -365,8 +409,8 @@ impl Connection {
             task.abort();
         }
 
-        let sender = Arc::clone(&self.sender);
-        let state = Arc::clone(&self.state);
+        let sender = Arc::clone(&self.rpc.sender);
+        let state = Arc::clone(&self.rpc.state);
         self.heartbeat_task = Some(tokio::spawn(async move {
             let mut ticker = time::interval(interval);
             loop {
@@ -409,19 +453,6 @@ impl Drop for Connection {
         self.read_task.abort();
         if let Some(task) = self.heartbeat_task.take() {
             task.abort();
-        }
-    }
-}
-
-impl Connection {
-    fn closed_error(&self) -> Error {
-        match self.state.try_read() {
-            Ok(state) => state
-                .close_reason
-                .clone()
-                .map(Error::Transport)
-                .unwrap_or(Error::Closed),
-            Err(_) => Error::Closed,
         }
     }
 }

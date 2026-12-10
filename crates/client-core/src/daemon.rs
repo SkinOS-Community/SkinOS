@@ -113,11 +113,19 @@ pub async fn serve_with_adapter(adapter: Arc<dyn OperationAdapter>) -> Result<()
     let mut current: Option<Account> = None;
     let mut connection: Option<SharedConnection> = None;
     let mut games: Vec<Game> = vec![];
+    let mut cached_library_steamid: Option<String> = None;
     let mut persona_state = 7_u32;
     let mut auth_request: Option<String> = None;
     let mut library_request: Option<String> = None;
     let mut operations = JoinSet::new();
     let mut downloads: Option<crate::download_queue::DownloadQueue> = None;
+    let server_cache = steam_cm_protocol::serverlist::ServerListCache::new();
+    {
+        let warm_cache = server_cache.clone();
+        tokio::spawn(async move {
+            warm_cache.warm().await;
+        });
+    }
     emit(
         &events,
         Event::new(
@@ -229,15 +237,17 @@ pub async fn serve_with_adapter(adapter: Arc<dyn OperationAdapter>) -> Result<()
                         epochs.new_account();
                         operations.abort_all();
                         if let Some(old)=worker.take() {old.stop().await;}
-                        connected=false;current=None;connection=None;games.clear();persona_state=7;adapter.set_presence(7);
+                        connected=false;current=None;connection=None;games.clear();cached_library_steamid=None;persona_state=7;adapter.set_presence(7);
                         auth_request=Some(id.clone());library_request=Some(id.clone());
                         emit(&events,Event::new(Some(&id),"status",json!({"state":"connecting","account":restore_account,"generation":epochs.account})));
                         if let Some(account)=&restore_account && let Ok(Some(mut cached))=session::load_library(&account.steamid) {
                             crate::operations::annotate_installed(&mut cached);
-                            emit(&events,Event::new(Some(&id),"library",json!({"steamid":account.steamid,"games":cached,"cached":true})));
+                            games=cached;
+                            cached_library_steamid=Some(account.steamid.clone());
+                            emit(&events,Event::new(Some(&id),"library",json!({"steamid":account.steamid,"games":games,"cached":true})));
                         }
                         let hint=restore_account.map(|account|account.account_name);
-                        worker=Some(spawn_session_worker(epochs.transport,id,method,hint,worker_events.clone()));
+                        worker=Some(spawn_session_worker(epochs.transport,id,method,hint,server_cache.clone(),worker_events.clone()));
                     }
                     #[cfg(debug_assertions)]
                     "debug_disconnect" => {
@@ -285,7 +295,7 @@ pub async fn serve_with_adapter(adapter: Arc<dyn OperationAdapter>) -> Result<()
                             && session::remove_account(&account.steamid).is_err() {
                             emit(&events,Event::error(Some(&id),"keychain_delete","Signed out, but could not remove the saved session",true));
                         }
-                        games.clear(); auth_request=None; library_request=None;
+                        games.clear(); cached_library_steamid=None; auth_request=None; library_request=None;
                         emit(&events,Event::new(Some(&id),"status",json!({"state":"signed_out","accounts":session::list_accounts().unwrap_or_default()})));
                     }
                     "refresh_library" => {
@@ -394,10 +404,15 @@ pub async fn serve_with_adapter(adapter: Arc<dyn OperationAdapter>) -> Result<()
                         // Cached metadata is usable for selecting an operation only after
                         // this account's identity is verified. Steam still authorizes every
                         // depot/runtime operation; cached rows never grant a license.
-                        if let Ok(Some(mut cached))=session::load_library(&account.steamid) {
-                            crate::operations::annotate_installed(&mut cached);
-                            games=cached;
-                            emit(&events,Event::new(auth_request.as_deref(),"library",json!({"steamid":account.steamid,"games":games,"cached":true})));
+                        if cached_library_steamid.as_deref() == Some(account.steamid.as_str()) {
+                            cached_library_steamid = None;
+                        } else {
+                            cached_library_steamid = None;
+                            if let Ok(Some(mut cached))=session::load_library(&account.steamid) {
+                                crate::operations::annotate_installed(&mut cached);
+                                games=cached;
+                                emit(&events,Event::new(auth_request.as_deref(),"library",json!({"steamid":account.steamid,"games":games,"cached":true})));
+                            }
                         }
                         current=Some(account); connection=Some(conn);
                         if let (Some(account),Some(conn))=(&current,&connection) {
@@ -453,7 +468,7 @@ pub async fn serve_with_adapter(adapter: Arc<dyn OperationAdapter>) -> Result<()
                     let id=format!("reconnect-{}",epochs.transport);
                     auth_request=Some(id.clone());library_request=Some(id.clone());
                     emit(&events,Event::new(Some(&id),"status",json!({"state":"connecting","reconnecting":true,"account":current.as_ref().or(reconnect.account())})));
-                    worker=Some(spawn_session_worker(epochs.transport,id,method,Some(hint),worker_events.clone()));
+                    worker=Some(spawn_session_worker(epochs.transport,id,method,Some(hint),server_cache.clone(),worker_events.clone()));
                 }
             }
             _=operations.join_next(),if !operations.is_empty()=>{}
@@ -588,10 +603,19 @@ fn spawn_session_worker(
     id: String,
     method: AuthMethod,
     hint: Option<String>,
+    server_cache: steam_cm_protocol::serverlist::ServerListCache,
     sink: mpsc::UnboundedSender<(u64, WorkerEvent)>,
 ) -> Worker {
     let (controls, receiver) = mpsc::unbounded_channel();
-    let task = tokio::spawn(session_worker(epoch, id, method, hint, receiver, sink));
+    let task = tokio::spawn(session_worker(
+        epoch,
+        id,
+        method,
+        hint,
+        server_cache,
+        receiver,
+        sink,
+    ));
     Worker { controls, task }
 }
 
@@ -600,13 +624,14 @@ async fn session_worker(
     id: String,
     method: AuthMethod,
     hint: Option<String>,
+    server_cache: steam_cm_protocol::serverlist::ServerListCache,
     mut controls: mpsc::UnboundedReceiver<WorkerControl>,
     sink: mpsc::UnboundedSender<(u64, WorkerEvent)>,
 ) {
     let send = |event| {
         let _ = sink.send((generation, event));
     };
-    let mut client = SteamClient::new();
+    let mut client = SteamClient::with_servers(server_cache);
     if let Some(hint) = hint {
         client.set_account_name_hint(hint);
     }
