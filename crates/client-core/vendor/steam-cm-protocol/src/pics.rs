@@ -20,11 +20,13 @@ const ACCESS_TOKEN_BATCH_SIZE: usize = 250;
 const PRODUCT_INFO_BATCH_SIZE: usize = 100;
 const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppCatalogInfo {
     pub appid: u32,
     pub name: String,
     pub img_icon_url: Option<String>,
+    /// Appinfo `common.header_image` path (for example `<sha1>/header.jpg` or `header.jpg`).
+    pub header_image: Option<String>,
     /// Steam appinfo `common.type`, lowercased ("game", "application", "tool", "dlc", …).
     /// `None` when the app's product info was never resolved or carried no type.
     pub app_type: Option<String>,
@@ -249,6 +251,7 @@ async fn resolve_app_infos(
                     appid: *appid,
                     name: String::new(),
                     img_icon_url: None,
+                    header_image: None,
                     app_type: None,
                     installdir: None,
                     launch: Vec::new(),
@@ -456,6 +459,38 @@ fn hex_prefix(buffer: &[u8], limit: usize) -> String {
     out
 }
 
+fn kv_header_image(common: &KVValue) -> Option<String> {
+    let node = common.get("header_image")?;
+    if let Some(path) = node.as_str().filter(|p| !p.is_empty()) {
+        return Some(path.to_owned());
+    }
+    if let Some(path) = node
+        .get("english")
+        .and_then(|v| v.as_str())
+        .filter(|p| !p.is_empty())
+    {
+        return Some(path.to_owned());
+    }
+    node.as_nested()?
+        .iter()
+        .find_map(|(_, child)| child.as_str().filter(|p| !p.is_empty()))
+        .map(str::to_owned)
+}
+
+fn vdf_header_image(common: &VdfNode) -> Option<String> {
+    if let Some(path) = common.get_str("header_image").filter(|p| !p.is_empty()) {
+        return Some(path.to_owned());
+    }
+    let node = common.get_node("header_image")?;
+    if let Some(path) = node.get_str("english").filter(|p| !p.is_empty()) {
+        return Some(path.to_owned());
+    }
+    node.values.iter().find_map(|(_, value)| match value {
+        VdfValue::Str(path) if !path.is_empty() => Some(path.clone()),
+        _ => None,
+    })
+}
+
 fn parse_binary_app_info(appid: u32, buffer: &[u8]) -> Option<AppCatalogInfo> {
     let root = kv::parse_binary_kv(buffer)?;
     parse_app_info_kv(appid, &root)
@@ -478,6 +513,7 @@ pub fn parse_app_info_kv(appid: u32, root: &KVValue) -> Option<AppCatalogInfo> {
         .and_then(|value| value.as_str())
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    let header_image = kv_header_image(common);
     let app_type = common
         .get("type")
         .and_then(|value| value.as_str())
@@ -508,6 +544,7 @@ pub fn parse_app_info_kv(appid: u32, root: &KVValue) -> Option<AppCatalogInfo> {
         appid,
         name: name.to_owned(),
         img_icon_url: icon,
+        header_image,
         app_type,
         installdir,
         launch,
@@ -595,6 +632,7 @@ fn parse_text_app_info(appid: u32, buffer: &[u8]) -> Option<AppCatalogInfo> {
         .or_else(|| common.get_str("icon"))
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    let header_image = vdf_header_image(common);
     let app_type = common
         .get_str("type")
         .filter(|value| !value.is_empty())
@@ -622,6 +660,7 @@ fn parse_text_app_info(appid: u32, buffer: &[u8]) -> Option<AppCatalogInfo> {
         appid,
         name: name.to_owned(),
         img_icon_url: icon,
+        header_image,
         app_type,
         installdir,
         launch,
@@ -963,6 +1002,7 @@ mod tests {
             appid,
             name: name.to_owned(),
             img_icon_url: None,
+            header_image: None,
             app_type: app_type.map(str::to_owned),
             installdir: None,
             launch: Vec::new(),
@@ -1136,5 +1176,53 @@ mod tests {
         assert_eq!(entries[0].oslist.as_deref(), Some("windows"));
         assert_eq!(entries[0].osarch.as_deref(), Some("64"));
         assert_eq!(entries[0].arguments, None);
+    }
+
+    #[test]
+    fn parses_header_image_from_text_and_binary_kv() {
+        let vdf = br#"
+            "appinfo"
+            {
+                "common"
+                {
+                    "name" "Scritchy Scratchy"
+                    "type" "Game"
+                    "header_image"
+                    {
+                        "japanese" "44e4a957ae8e11d225ae1578763f71865cf88f90/header_japanese.jpg"
+                        "english" "3ebd05427181e24a1d791531d0572e596bf31e55/header.jpg"
+                    }
+                }
+            }
+        "#;
+        let parsed_vdf = parse_app_info(3948120, vdf).expect("text appinfo should parse");
+        assert_eq!(
+            parsed_vdf.header_image.as_deref(),
+            Some("3ebd05427181e24a1d791531d0572e596bf31e55/header.jpg")
+        );
+
+        let kv = KVValue::Nested(vec![(
+            "common".to_owned(),
+            KVValue::Nested(vec![
+                (
+                    "name".to_owned(),
+                    KVValue::Str("Scritchy Scratchy".to_owned()),
+                ),
+                (
+                    "header_image".to_owned(),
+                    KVValue::Nested(vec![(
+                        "english".to_owned(),
+                        KVValue::Str(
+                            "3ebd05427181e24a1d791531d0572e596bf31e55/header.jpg".to_owned(),
+                        ),
+                    )]),
+                ),
+            ]),
+        )]);
+        let parsed_kv = parse_app_info_kv(3948120, &kv).expect("binary kv should parse");
+        assert_eq!(
+            parsed_kv.header_image.as_deref(),
+            Some("3ebd05427181e24a1d791531d0572e596bf31e55/header.jpg")
+        );
     }
 }

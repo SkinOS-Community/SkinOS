@@ -93,6 +93,39 @@ impl From<steam_cm_protocol::LaunchEntry> for LaunchEntry {
     }
 }
 
+fn is_safe_asset_path(path: &str) -> bool {
+    if path.is_empty() || path.len() > 256 {
+        return false;
+    }
+    let valid_segments = path.split('/').all(|segment| {
+        !segment.is_empty()
+            && !matches!(segment, "." | "..")
+            && segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    });
+    let valid_ext = path.rsplit('/').next().is_some_and(|file| {
+        file.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty()
+                && matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "jpg" | "jpeg" | "png" | "webp"
+                )
+        })
+    });
+    valid_segments && valid_ext
+}
+
+pub(crate) fn header_url_for(appid: u32, header_image: Option<&str>) -> String {
+    if let Some(asset) = header_image.filter(|path| is_safe_asset_path(path)) {
+        format!(
+            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/{asset}"
+        )
+    } else {
+        format!("https://cdn.akamai.steamstatic.com/steam/apps/{appid}/header.jpg")
+    }
+}
+
 impl From<steam_cm_protocol::ProtocolGame> for Game {
     fn from(game: steam_cm_protocol::ProtocolGame) -> Self {
         let public_default = |entry: &&steam_cm_protocol::LaunchEntry| {
@@ -133,10 +166,7 @@ impl From<steam_cm_protocol::ProtocolGame> for Game {
             installdir: game.installdir,
             installed_dir: None,
             macos_supported,
-            header_url: format!(
-                "https://cdn.akamai.steamstatic.com/steam/apps/{}/header.jpg",
-                game.appid
-            ),
+            header_url: header_url_for(game.appid, game.header_image.as_deref()),
             launch: game.launch.into_iter().map(LaunchEntry::from).collect(),
             cloud_config: game.cloud_config,
             launch_metadata_known: true,
@@ -173,6 +203,7 @@ mod tests {
             playtime_forever: 0,
             rtime_last_played: 0,
             img_icon_url: None,
+            header_image: None,
             app_type: None,
             installdir: None,
             cloud_config: Some(ufs.clone()),
@@ -206,6 +237,7 @@ mod tests {
             playtime_forever: 0,
             rtime_last_played: 0,
             img_icon_url: None,
+            header_image: None,
             app_type: None,
             installdir: None,
             cloud_config: None,
@@ -215,5 +247,33 @@ mod tests {
             }],
         };
         assert!(Game::from(g).macos_supported);
+    }
+
+    #[test]
+    fn header_url_uses_hashed_store_asset_when_safe_and_falls_back_otherwise() {
+        let protocol = steam_cm_protocol::ProtocolGame {
+            appid: 3948120,
+            name: "Scritchy Scratchy".into(),
+            playtime_forever: 0,
+            rtime_last_played: 0,
+            img_icon_url: None,
+            header_image: Some("3ebd05427181e24a1d791531d0572e596bf31e55/header.jpg".into()),
+            app_type: Some("game".into()),
+            installdir: None,
+            cloud_config: None,
+            launch: vec![],
+        };
+        assert_eq!(
+            Game::from(protocol).header_url,
+            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3948120/3ebd05427181e24a1d791531d0572e596bf31e55/header.jpg"
+        );
+        assert_eq!(
+            header_url_for(400, Some("../escape/header.jpg")),
+            "https://cdn.akamai.steamstatic.com/steam/apps/400/header.jpg"
+        );
+        assert_eq!(
+            header_url_for(400, Some("https://evil.invalid/header.jpg")),
+            "https://cdn.akamai.steamstatic.com/steam/apps/400/header.jpg"
+        );
     }
 }
